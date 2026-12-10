@@ -40,6 +40,7 @@ function options(root: string, out: string): RunOptions {
 }
 
 describe("portable baselines through SDK analysis", () => {
+  // This scenario runs two complete CLI saves and an SDK analysis sequentially.
   it("seeds and atomically refreshes a tracked baseline, then applies a new comparison threshold", async () => {
     const repo = repository();
     const cli = path.resolve("dist/cli.js");
@@ -55,7 +56,7 @@ describe("portable baselines through SDK analysis", () => {
     expect(current.baselineComparison?.compatibility?.compatible).toBe(true);
     expect(current.verification?.status).toBe("passed");
     expect(current.effectivePolicy?.hash).not.toBe(JSON.parse(readFileSync(file, "utf8")).effectivePolicy.hash);
-  }, hostTestTimeout);
+  }, hostTestTimeout ?? 45_000);
 
   it("keeps CLI baseline capture out of JavaScript SDK and MCP analysis options", async () => {
     const repo = repository();
