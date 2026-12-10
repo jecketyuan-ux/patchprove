@@ -14,6 +14,15 @@ describe("SPEC / contract parsing", () => {
     expect(() => parseContractText(`acceptedResidualRisk: ${JSON.stringify(value)}`, "policy.yml")).toThrow(/acceptedResidualRisk/);
   });
 
+  it.each([
+    ["requiredGate: [tests]", "requiredGate"],
+    ["schemaVersion: '99.0'", "schemaVersion"],
+    ["requiredMappedTests: [{glob: 'src/**', reasn: mistake}]", "requiredMappedTests"],
+    ["acceptedResidualRisk: {policy: allow, extra: true}", "acceptedResidualRisk"],
+  ])("rejects unknown contract fields and versions in %s", (input, field) => {
+    expect(() => parseContractText(input, "policy.yml")).toThrow(field);
+  });
+
   it("keeps the omitted policy default and accepts shorthand", () => {
     expect(parseContractText("{}", "inline").acceptedResidualRisk.policy).toBe("allow");
     expect(parseContractText("acceptedResidualRisk: listed-only", "inline").acceptedResidualRisk.policy).toBe("listed-only");

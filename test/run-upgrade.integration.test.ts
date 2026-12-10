@@ -78,22 +78,21 @@ describe("run policy and execution boundaries", () => {
     expect(allowed.diagnostics?.some((item) => item.code === "plugins-not-authorized")).toBe(false);
   });
 
-  it("signs two consecutive artifact sets after removing the signing key from process.env", async () => {
+  it("uses only the current request's signing credential and preserves the caller environment", async () => {
     const root = repo();
-    const key = "hmac:upgrade-integration-fixture-key";
-    vi.stubEnv("PATCHPROVE_SIGNING_KEY", key);
     const receiptPath = path.join(root, ".reports/evidence.receipt.json");
     const input = options(root, { receipt: receiptPath, sign: true });
-    const first = await analyzeAndWrite(input);
-    const firstReceipt = readReceiptFile(receiptPath);
-    expect(process.env.PATCHPROVE_SIGNING_KEY).toBeUndefined();
-    const second = await analyzeAndWrite(input);
-    const secondReceipt = readReceiptFile(receiptPath);
-    expect(process.env.PATCHPROVE_SIGNING_KEY).toBeUndefined();
-    for (const [evidence, receipt] of [[first.evidence, firstReceipt], [second.evidence, secondReceipt]] as const) {
-      expect(verifyReceipt(evidence, receipt, key, { requireSignature: true, allowLegacy: false })).toMatchObject({ ok: true, signature: "verified", payloadMatches: true });
+    const keys = ["hmac:first-integration-key", "hmac:rotated-integration-key"];
+    for (const key of keys) {
+      vi.stubEnv("PATCHPROVE_SIGNING_KEY", key);
+      const { evidence } = await analyzeAndWrite(input);
+      const receipt = readReceiptFile(receiptPath);
+      expect(process.env.PATCHPROVE_SIGNING_KEY).toBe(key);
+      expect(verifyReceipt(evidence, receipt, key, { requireSignature: true })).toMatchObject({ ok: true, signature: "verified" });
+      expect(verifyReceipt(evidence, receipt, keys.find(other => other !== key), { requireSignature: true }).ok).toBe(false);
     }
-    expect(firstReceipt.contentHash).toBe(secondReceipt.contentHash);
+    vi.stubEnv("PATCHPROVE_SIGNING_KEY", undefined);
+    await expect(analyzeAndWrite(input)).rejects.toThrow(/no signing key/);
   });
 
   it("cannot pass a range checked against a different live checkout when isolation is disabled", async () => {
@@ -136,7 +135,7 @@ describe("run policy and execution boundaries", () => {
     expect(evidence.diagnostics?.some((item) => item.code === "adapter-invalid")).toBe(false);
     expect(evidence.impact.mappedTests).toEqual([{ source: "src/value.ts", tests: ["suite/selected.test.ts"], via: "coverage" }]);
     expect(evidence.mappingEvidence?.some((item) => item.origin === "testmon-export" && item.inputHash === adapterInputHash(data))).toBe(true);
-    const execution = evidence.executionRecords?.find((record) => record.id === "tests:javascript");
+    const execution = evidence.executionRecords?.find((record) => record.checkId === "tests" && record.scope.includes("suite/selected.test.ts"));
     expect(execution).toMatchObject({ status: "passed", exitCode: 0, scope: ["suite/selected.test.ts"], collectedTests: 1 });
     expect(execution?.args).toContain("suite/selected.test.ts");
     expect(execution?.args).not.toContain("suite/unrelated.test.ts");

@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "candidateCodeCommit": null,
+  "candidateCodeTree": null,
+  "runtimeDigest": null,
+  "record": null,
+  "pullRequest": "https://github.com/jecketyuan-ux/patchprove/pull/18",
+  "releaseStatus": "blocked: complete candidate-bound live host and publisher acceptance is pending",
+  "historicalRecords": [
+    "fbaa4cb/candidate.json",
+    "21a1d15/candidate.json"
+  ],
+  "ciPolicy": "Use current PR head checks, not an earlier green run.",
+  "supportConditions": {
+    "windowsJava": "Gradle 9.8.2/JDK 21 passed the original Chinese/space-path native and installed production cases at 1b9469898774a40ef058c6d94a29c35f5bed3598. Earlier Windows observations remain candidate-specific. https://github.com/jecketyuan-ux/patchprove/actions/runs/48504070496/job/149005346221",
+    "otherJavaPlatforms": "Linux/macOS use JDK17.",
+    "fixtureDelivery": "Historical signed evidence fixture is tracked through a precise ignore exception and passed three compatibility tests in a clean export."
+  },
+  "currentAcceptance": {
+    "status": "blocked",
+    "record": null,
+    "pullRequest": "https://github.com/jecketyuan-ux/patchprove/pull/18",
+    "implementation": "../../upgrades/2.0-stabilization.md",
+    "identityNotice": "Current candidate identity is unset until a committed implementation and its actual CI/acceptance records are bound; historical successes do not establish current acceptance"
+  }
+}

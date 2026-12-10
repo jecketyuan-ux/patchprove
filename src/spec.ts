@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { readBoundedFile } from "./input-budget.js";
+import { Ajv, type ValidateFunction } from "ajv";
 import { parse as parseYaml } from "yaml";
 import { isOpenGap } from "./accept.js";
 import { matchAnyGlob } from "./glob.js";
@@ -60,10 +62,24 @@ function parseGlobClauses(value: unknown, source: string): GlobClause[] {
   return out;
 }
 
+let contractValidator: ValidateFunction | undefined;
+function validateContractShape(raw: unknown, source: string): void {
+  contractValidator ??= new Ajv({ strict: false }).compile(
+    JSON.parse(readFileSync(new URL("../schema/spec.schema.json", import.meta.url), "utf8")),
+  );
+  if (!contractValidator(raw)) {
+    const errors = contractValidator.errors!;
+    const error = errors.find(issue => issue.keyword === "additionalProperties") ?? errors[0]!;
+    const field = error.keyword === "additionalProperties" ? `/${String(error.params.additionalProperty)}` : "";
+    throw new Error(`${source}: ${error.instancePath}${field} ${error.message}`);
+  }
+}
+
 export function parseContractObject(raw: unknown, source: string): Omit<PatchproveContract, "sourcePath" | "format"> {
   const rec = asRecord(raw);
   if (!rec) throw new Error(`${source}: contract root must be a mapping`);
 
+  validateContractShape(raw, source);
   const requiredGates = parseStringList(rec.requiredGates, `${source}: requiredGates`) as CheckId[];
   for (const id of requiredGates) {
     if (!CHECK_IDS.includes(id)) {
@@ -173,7 +189,7 @@ export function findSpecPath(root: string, explicit?: string): { path: string; f
 export function loadContract(root: string, explicit?: string): PatchproveContract | null {
   const found = findSpecPath(root, explicit);
   if (!found) return null;
-  const text = readFileSync(found.path, "utf8");
+  const text = readBoundedFile(found.path).toString("utf8");
   const identify = (file: string, content: string) => ({ path: file, hash: `sha256:${createHash("sha256").update(JSON.stringify(content)).digest("hex")}` });
   const primary = identify(found.path, text);
   if (found.format === "yaml") {
@@ -190,7 +206,7 @@ export function loadContract(root: string, explicit?: string): PatchproveContrac
     if (!existsSync(linked)) {
       throw new Error(`${found.path}: linked spec not found: ${linked}`);
     }
-    const linkedText = readFileSync(linked, "utf8");
+    const linkedText = readBoundedFile(linked).toString("utf8");
     return { ...parseContractText(linkedText, linked), sourcePath: found.path, format: "markdown", inputPaths: [found.path, linked], inputIdentities: [primary, identify(linked, linkedText)] };
   }
   return { ...parseContractText(extracted.yaml, found.path), sourcePath: found.path, format: "markdown", inputIdentities: [primary] };

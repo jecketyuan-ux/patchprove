@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { writeArtifactSet, writeJsonAtomic } from "../src/artifacts.js";
+import { assertArtifactLayout, writeArtifactSet, writeJsonAtomic } from "../src/artifacts.js";
 
 vi.mock("node:fs", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs")>();
@@ -29,6 +29,20 @@ afterEach(() => {
 });
 
 describe("atomic artifact publication", () => {
+  it("rejects artifact, manifest and report-directory collisions with the publication lock before writing", () => {
+    const root = temp();
+    const file = path.join(root, "nested", "evidence.json");
+    const lock = file + ".patchprove-lock";
+    const entries = [{ path: file, content: "evidence" }];
+    const manifest = path.join(root, "manifest.json");
+    expect(() => writeArtifactSet([...entries, { path: lock, content: "receipt" }], manifest)).toThrow(/lock/);
+    expect(() => writeArtifactSet(entries, lock)).toThrow(/lock/);
+    expect(() => writeArtifactSet([{ path: lock, content: "unrelated concurrent set" }], manifest)).toThrow(/lock/);
+    expect(() => assertArtifactLayout([file, manifest], lock)).toThrow(/archive/);
+    expect(() => assertArtifactLayout([file, manifest], path.join(lock, "reports"))).toThrow(/archive/);
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+
   it("publishes exact bytes with a manifest containing verifiable digests and relative paths", () => {
     const root = temp();
     const entries = [

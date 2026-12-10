@@ -30,9 +30,12 @@ export function isPatchproveHookCommand(
   command: string,
   event: "stop" | "post" | "session" | "subagent-stop",
 ): boolean {
-  const needle = event === "subagent-stop" ? "hook subagent-stop" : `hook ${event}`;
-  if (!command.includes(needle)) return false;
-  return /patchprove(?:-mcp)?\b/.test(command) || /(?:^|[\\/\s\"'])cli\.(?:js|mjs|cjs)\b/.test(command);
+  if (!command.includes(`hook ${event}`)) return false;
+  if (/patchprove(?:-mcp)?\b/.test(command)) return true;
+  // A local install can live outside a directory named patchprove. Match the generated invocation.
+  return /(?:^|[\\/\s"'])cli\.(?:js|mjs|cjs)\b/.test(command) &&
+    (command.endsWith(`hook ${event} --adapter claude-code --fail-on high`) ||
+     command.endsWith(`hook ${event} --adapter cursor --fail-on high`));
 }
 
 export const DEFAULT_CLI = `npx --yes --package patchprove@${TOOL_VERSION} patchprove`;
@@ -88,16 +91,6 @@ interface ClaudeHookGroup {
   [k: string]: unknown;
 }
 
-function hookCommandContains(group: unknown, event: "stop" | "post" | "session" | "subagent-stop"): boolean {
-  const rec = asRecord(group);
-  const hooks = rec.hooks;
-  if (!Array.isArray(hooks)) return false;
-  return hooks.some((item) => {
-    const cmd = asRecord(item).command;
-    return typeof cmd === "string" && isPatchproveHookCommand(cmd, event);
-  });
-}
-
 function claudeHookGroup(command: string, matcher?: string): ClaudeHookGroup {
   const group: ClaudeHookGroup = {
     hooks: [{ type: "command", command }],
@@ -127,15 +120,24 @@ export function mergeClaudeSettings(
     matcher?: string,
   ): unknown[] => {
     const list = Array.isArray(hooks[key]) ? [...(hooks[key] as unknown[])] : [];
-    const idx = list.findIndex((g) => hookCommandContains(g, event) ||
-      (Array.isArray(asRecord(g).hooks) && (asRecord(g).hooks as unknown[]).some((item) => asRecord(item).command === command)));
-    if (idx === -1) {
-      list.push(claudeHookGroup(command, matcher));
-      changed = true;
-    } else if (force) {
-      list[idx] = claudeHookGroup(command, matcher);
-      changed = true;
+    for (const [groupIndex, group] of list.entries()) {
+      const record = asRecord(group);
+      if (!Array.isArray(record.hooks)) continue;
+      const hookIndex = record.hooks.findIndex((item) => {
+        const candidate = asRecord(item).command;
+        return typeof candidate === "string" && (candidate === command || isPatchproveHookCommand(candidate, event));
+      });
+      if (hookIndex < 0) continue;
+      if (force && asRecord(record.hooks[hookIndex]).command !== command) {
+        const updated = [...record.hooks];
+        updated[hookIndex] = { ...asRecord(updated[hookIndex]), command };
+        list[groupIndex] = { ...record, hooks: updated };
+        changed = true;
+      }
+      return list;
     }
+    list.push(claudeHookGroup(command, matcher));
+    changed = true;
     return list;
   };
 

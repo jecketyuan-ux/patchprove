@@ -25,6 +25,7 @@ const provePatchShape = {
   accept: acceptSchema.describe("Gap ids or path patterns to accept (added to config acceptGaps)"),
   config: z.string().optional().describe("Explicit .patchprove.yml / .yaml path"),
   out: z.string().optional().describe("If set, write evidence.json to this path"),
+  reportsDir: z.string().optional().describe("Retain original machine reports in a private per-run archive"),
   spec: z.string().optional(),
   baseline: z.string().optional(),
   failOnNewGaps: failOnSchema,
@@ -33,6 +34,12 @@ const provePatchShape = {
   isolate: z.boolean().optional(),
   timeoutMs: z.number().int().positive().optional(),
   maxOutputBytes: z.number().int().positive().optional(),
+  inputLimits: z.object({
+    maxFileBytes: z.number().int().positive().optional(), maxTotalBytes: z.number().int().positive().optional(),
+    maxFiles: z.number().int().positive().optional(), maxJsonBytes: z.number().int().positive().optional(),
+    maxJsonDepth: z.number().int().positive().optional(), maxJsonNodes: z.number().int().positive().optional(),
+    maxGraphEdges: z.number().int().positive().optional(),
+  }).strict().optional(),
   allowPlugins: z.boolean().optional(),
   strictConfig: z.boolean().optional(),
   adapterInputs: z.array(z.object({ adapter: z.enum(["nx", "turbo", "testmon"]), path: z.string() })).optional(),
@@ -69,9 +76,9 @@ export function createMcpServer(): McpServer {
       description: PROVE_PATCH_DESCRIPTION,
       inputSchema: provePatchShape,
     },
-    async (args) => {
+    async (args, { signal }) => {
       try {
-        const result = await provePatch(args);
+        const result = await provePatch({ ...args, signal });
         return { content: [{ type: "text", text: provePatchToMcpContent(result) }] };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -90,9 +97,9 @@ export function createMcpServer(): McpServer {
       description: LIST_GAPS_DESCRIPTION,
       inputSchema: listGapsShape,
     },
-    async (args) => {
+    async (args, { signal }) => {
       try {
-        const result = await listGaps(args);
+        const result = await listGaps({ ...args, signal });
         return { content: [{ type: "text", text: listGapsToMcpContent(result) }] };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

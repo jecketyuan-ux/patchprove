@@ -1,40 +1,50 @@
-import { existsSync, readFileSync, readdirSync, realpathSync, symlinkSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, opendirSync, realpathSync, statSync, symlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+import { analyzeInFreshProcess } from "./analysis-session.js";
 import { loadAdapterEvidence } from "./adapters.js";
-import { writeArtifactSet, writeJsonAtomic } from "./artifacts.js";
+import { assertArtifactLayout, writeArtifactSet, writeJsonAtomic } from "./artifacts.js";
 import { compareToBaseline, findBaselinePath, loadBaselineInput, newGapsMeetFailOn } from "./baseline.js";
 import { resolveConfig } from "./config.js";
 import { loadCoverageMap } from "./coverage.js";
 import { evaluateVerification } from "./decision.js";
 import { detectTools } from "./detect.js";
+import { waitForAllOperations } from "./exec.js";
+import { accountInput, assertInputActive, inputLimits, readBoundedFile, readJsonInput, resolveInputLimits, stringifyBoundedJson, withInputBudget } from "./input-budget.js";
+import { configuredToolUnits, testExecutionUnits, type TestUnit, type ToolUnit } from "./execution-units.js";
 import { buildEvidence, buildImpact, collectGaps, failedCheckFindings, filterIgnored, pathFindings } from "./evidence.js";
 import { gapFingerprint, findingFingerprint } from "./fingerprint.js";
 import { runAffectedTests, runLint, runSecretScan, runTypecheck } from "./gates.js";
 import { collectGitSnapshot, type DiffFile } from "./git.js";
-import { buildImportGraph } from "./graph.js";
+import { buildImportGraph, shouldIndexPath } from "./graph.js";
 import { canonicalPathParent } from "./paths.js";
-import { createPluginContext, resolveLanguagePlugins } from "./plugins/index.js";
-import { attachReceiptRef, buildReceipt, defaultReceiptPath, findPreviousReceiptHash, hashCanonical } from "./receipt.js";
+import { createPluginContext, pluginForPath } from "./plugins/index.js";
+import { resolveLanguagePluginSession, resolvePluginSpec } from "./plugins/load.js";
+import { JS_PARSER_IDENTITY } from "./plugins/js-parser.js";
+import { relativizeReportArtifacts, reportArtifactEntries, withReportArchive } from "./report-archive.js";
+import { attachReceiptRef, buildReceipt, defaultReceiptPath, findPreviousReceiptHash, hashCanonical, parseSigningKey } from "./receipt.js";
 import { formatHumanReport, formatMarkdownReport } from "./report.js";
 import { meetsFailOn } from "./risk.js";
 import { toSarif } from "./sarif.js";
-import { captureSnapshotIdentity, checkedGit, createExecutionSnapshot, listVersionedFiles, readVersionedFile, repositoryRoot, withGitExecutionBudget } from "./snapshot.js";
+import { captureSnapshotIdentity, checkedGit, createExecutionSnapshot, listVersionedFiles, readHistoricalInputs, repositoryRoot, resolveSnapshotRefs, withGitExecutionBudget } from "./snapshot.js";
 import { evaluateContract, loadContract } from "./spec.js";
 import { COMPAT_SCHEMA_VERSION, SCHEMA_VERSION, TOOL_VERSION } from "./types.js";
-import type { DetectedTools, EffectivePolicy, Evidence, ExecutionRecord, FailOnOutcomeReason, PatchproveContract, ResolvedConfig, RunOptions, VerificationPlanItem } from "./types.js";
-import { validateEvidence } from "./validation.js";
+import type { DetectedTools, EffectivePolicy, Evidence, ExecutionRecord, FailOnOutcomeReason, PatchproveContract, PluginProvenance, ProjectGatePolicy, ResolvedConfig, RunOptions, VerificationPlanItem } from "./types.js";
 
-let retainedSigningKey: string | undefined;
-function retainSigningKey(): string | undefined {
-  if (process.env.PATCHPROVE_SIGNING_KEY) retainedSigningKey = process.env.PATCHPROVE_SIGNING_KEY;
-  delete process.env.PATCHPROVE_SIGNING_KEY;
-  return retainedSigningKey;
+/** Validate the caller's artifact intent before any target-controlled work. */
+export function validateArtifactOptions(options: Pick<RunOptions, "sign" | "receipt" | "protocol">, signingKey: string | null | undefined = process.env.PATCHPROVE_SIGNING_KEY): void {
+  if (!options.sign) return;
+  if (options.receipt === false) throw new Error("Signing requires a receipt; sign:true conflicts with receipt:false");
+  if ((options.protocol ?? 2) === 2 && !parseSigningKey(signingKey)) {
+    throw new Error("Signing was required but no signing key was provided");
+  }
 }
 
 export function hydrateUntrackedPatches(root: string, files: DiffFile[]): DiffFile[] {
   return files.map((file) => {
     if (file.patch || file.status === "deleted" || !["untracked", "added"].includes(file.status)) return file;
-    const content = readFileSync(path.join(root, file.path), "utf8");
+    const content = readBoundedFile(path.join(root, file.path)).toString("utf8");
     const lines = content.split("\n");
     return { ...file, patch: [`diff --git a/${file.path} b/${file.path}`, "--- /dev/null", `+++ b/${file.path}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)].join("\n"), additions: lines.length };
   });
@@ -58,7 +68,7 @@ export function resolveReceiptPath(options: RunOptions): string | null {
 function artifactPaths(options: RunOptions): string[] {
   const out = outputPath(options, options.out);
   return [out, resolveReceiptPath(options), options.sarif ? outputPath(options, options.sarif) : null, `${out}.manifest.json`]
-    .filter((file): file is string => Boolean(file)).flatMap((file) => [file, `${file}.patchprove-lock`]);
+    .filter((file): file is string => Boolean(file));
 }
 function portablePath(file: string, root: string, source: string): string {
   const rel = path.relative(root, file);
@@ -89,7 +99,7 @@ function assertArtifactDestinations(outputs: string[]): void {
     }
     if (!existsSync(output)) continue;
     let value: Record<string, unknown> | undefined;
-    try { value = JSON.parse(readFileSync(output, "utf8")) as Record<string, unknown>; } catch { /* An existing unrelated file is an input. */ }
+    try { value = readJsonInput(output) as Record<string, unknown>; } catch { /* An existing unrelated file is an input. */ }
     if (!value || typeof value !== "object" || Array.isArray(value) ||
         !(Array.isArray(value.checks) && (Array.isArray(value.gaps) || typeof value.contentHash === "string") || Array.isArray(value.runs) && value.version === "2.1.0" || Array.isArray(value.artifacts) && typeof value.runId === "string")) {
       throw new Error(`Artifact destination already contains an unrelated input: ${output}`);
@@ -97,7 +107,11 @@ function assertArtifactDestinations(outputs: string[]): void {
   }
 }
 function fileIdentity(file: string | null): { path: string; hash: string } | null {
-  return file ? { path: file, hash: hashCanonical(readFileSync(file, "utf8")) } : null;
+  return file ? { path: file, hash: hashCanonical(readBoundedFile(file).toString("utf8")) } : null;
+}
+function declaredJavaFileEncoding() {
+  const value = /(?:^|\s)-Dfile\.encoding=(UTF-8|UTF8|UTF-16|US-ASCII|ISO-8859-1|windows-1252)(?=\s|$)/i.exec(process.env.JAVA_TOOL_OPTIONS ?? "")?.[1]?.toUpperCase();
+  return (["UTF-8", "UTF8", "UTF-16", "US-ASCII", "ISO-8859-1", "windows-1252"] as const).find((encoding) => encoding.toUpperCase() === value);
 }
 function policyFor(config: ResolvedConfig, protocol: 1 | 2, contract: PatchproveContract | null, baseline: { path: string; hash: string } | null): EffectivePolicy {
   const spec = contract?.inputIdentities?.[0] ?? fileIdentity(contract?.sourcePath ?? null);
@@ -106,28 +120,54 @@ function policyFor(config: ResolvedConfig, protocol: 1 | 2, contract: Patchprove
     failOn: config.failOn ?? null, failOnNewGaps: config.failOnNewGaps ?? null,
     gates: config.gates, ignorePaths: config.ignorePaths, acceptGaps: config.acceptGaps, plugins: config.plugins,
     config: config.sourcePath ? { path: config.sourcePath, hash: config.sourceHash ?? fileIdentity(config.sourcePath)!.hash } : null,
-    spec: spec && specInputs ? { ...spec, inputs: specInputs } : spec, baseline, hash: "" };
+    spec: spec && specInputs ? { ...spec, inputs: specInputs } : spec, baseline, hash: "", ...(config.projects ? { projects: config.projects } : {}) };
   const { baseline: _baseline, hash: _hash, ...effective } = policy;
   policy.hash = hashCanonical(effective);
   return policy;
 }
 function portablePolicy(policy: EffectivePolicy, executionRoot: string, sourceRoot: string): EffectivePolicy {
-  const normalize = (item: { path: string; hash: string } | null) => item ? { ...item, path: item.path.startsWith(`${executionRoot}${path.sep}`) ? path.join(sourceRoot, path.relative(executionRoot, item.path)) : item.path } : null;
+  const portableInputPath = (file: string) => {
+    const relative = path.relative(executionRoot, file);
+    return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) ? relative.split(path.sep).join("/") || "." : file;
+  };
+  const normalize = (item: { path: string; hash: string } | null) => item ? { ...item, path: portableInputPath(item.path) } : null;
   const spec = normalize(policy.spec);
-  const result: EffectivePolicy = { ...policy, config: normalize(policy.config), spec: spec && policy.spec?.inputs ? { ...spec, inputs: policy.spec.inputs.map((item) => normalize(item)!) } : spec, baseline: normalize(policy.baseline) };
+  const result: EffectivePolicy = { ...policy, plugins: policy.plugins.map((file) => portableInputPath(resolvePluginSpec(executionRoot, file))), config: normalize(policy.config), spec: spec && policy.spec?.inputs ? { ...spec, inputs: policy.spec.inputs.map((item) => normalize(item)!) } : spec, baseline: normalize(policy.baseline) };
   const { baseline: _baseline, hash: _hash, ...effective } = result;
   result.hash = hashCanonical(effective);
   return result;
 }
-function planFor(tools: DetectedTools, config: ResolvedConfig, tests: string[], changed: string[]): VerificationPlanItem[] {
-  const plan: VerificationPlanItem[] = [];
-  for (const [tool, configured] of [["tsc", tools.typescript || Boolean(tools.tscBin)], ["pyright", tools.pyright || Boolean(tools.pyrightBin)], ["mypy", tools.mypy || Boolean(tools.mypyBin)]] as const) {
-    if (configured && config.gates.typecheck) plan.push({ id: `plan:typecheck:${tool}`, unitId: `typecheck:${tool}`, checkId: "typecheck", scope: ["."], required: true, reason: `${tool} is configured` });
+
+/** Installation paths do not change plugin semantics; repository/external roles do. */
+export function pluginSetHash(plugins: PluginProvenance[], root: string): string {
+  return hashCanonical(plugins.map((plugin) => {
+    const toolRoot = plugin.source === "builtin" && plugin.entry ? path.resolve(path.dirname(plugin.entry), "../..") : undefined;
+    const identity = (file: string): string => {
+      const base = toolRoot ?? root;
+      const relative = path.relative(base, file);
+      if (toolRoot && (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) || relative.split(path.sep)[0] === "node_modules")) {
+        const segments = path.resolve(file).split(path.sep);
+        const dependency = segments.lastIndexOf("node_modules");
+        if (dependency !== -1 && dependency + 1 < segments.length) return `dependency:${segments.slice(dependency + 1).join("/")}`;
+      }
+      return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+        ? `${toolRoot ? "tool" : "repository"}:${relative.split(path.sep).join("/")}` : `external:${file}`;
+    };
+    const observedPaths = [...new Set([...plugin.inputs.map(input => input.path), ...(plugin.entry ? [plugin.entry] : [])])].sort((a, b) => b.length - a.length);
+    return { ...plugin, entry: plugin.entry ? identity(plugin.entry) : null,
+      inputs: plugin.inputs.map((input) => ({ ...input, path: identity(input.path) })).sort((a, b) => a.path.localeCompare(b.path)),
+      unknownDependencies: plugin.unknownDependencies.map((message) => observedPaths.reduce((text, file) => text.replaceAll(file, identity(file)), message)
+        .replaceAll(toolRoot ?? root, toolRoot ? "<tool>" : "<repository>")) };
+  }));
+}
+function planFor(config: ResolvedConfig, tools: ToolUnit[], units: TestUnit[], tests: string[], changed: string[]): VerificationPlanItem[] {
+  const plan: VerificationPlanItem[] = tools.map((unit) => ({ id: `plan:${unit.id}`, unitId: unit.id, checkId: unit.checkId, scope: unit.scope, required: unit.required, reason: unit.reason, granularity: "repository", ...(unit.policy ? { policy: unit.policy } : {}) }));
+  {
+    for (const unit of units) plan.push({ id: `plan:${unit.id}`, unitId: unit.id, checkId: "tests", scope: unit.scope, sourceFiles: unit.sourceFiles, granularity: unit.granularity, required: unit.required,
+      reason: unit.inactiveReason ?? `Selected ${unit.plugin.id} ${unit.granularity} unit`, ...(unit.policy ? { policy: unit.policy } : {}) });
+    const unsupported = tests.filter((file) => !units.some((unit) => unit.sourceFiles.includes(file)));
+    if (unsupported.length && config.gates.tests) plan.push({ id: "plan:tests:unsupported", checkId: "tests", scope: unsupported, required: true, reason: "Selected tests have no supported execution unit" });
   }
-  for (const [tool, configured] of [["eslint", tools.eslint || Boolean(tools.eslintBin)], ["ruff", tools.ruff || Boolean(tools.ruffBin)]] as const) {
-    if (configured && config.gates.lint) plan.push({ id: `plan:lint:${tool}`, unitId: `lint:${tool}`, checkId: "lint", scope: ["."], required: true, reason: `${tool} is configured` });
-  }
-  if (tests.length && config.gates.tests) plan.push({ id: "plan:tests", checkId: "tests", scope: tests, required: true, reason: "Changed tests and conservative dependency selection" });
   if (changed.length && config.gates.secrets) plan.push({ id: "plan:secrets", checkId: "secrets", scope: changed, required: true, reason: "All selected added lines must be scanned" });
   return plan;
 }
@@ -146,70 +186,129 @@ async function provisionMatchingNodeDependencies(source: string, target: string,
     const targetFile = path.join(target, file);
     const sourceFile = path.join(source, file);
     if (existsSync(sourceFile) !== existsSync(targetFile)) return false;
-    if (existsSync(sourceFile) && !readFileSync(sourceFile).equals(readFileSync(targetFile))) return false;
+    if (existsSync(sourceFile) && !readBoundedFile(sourceFile).equals(readBoundedFile(targetFile))) return false;
   }
   // npm/pnpm workspace links can resolve into the live checkout even when the
   // package manifests match. Such links would escape the isolated code tree.
   const dependencyRoot = realpathSync.native(path.join(source, "node_modules"));
   const pending = [dependencyRoot];
+  const visited = new Set<string>();
+  let entries = 0;
   while (pending.length) {
+    assertInputActive();
     const directory = pending.pop()!;
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const candidate = path.join(directory, entry.name);
-      if (entry.isSymbolicLink()) {
-        let resolved: string;
-        try { resolved = realpathSync.native(candidate); } catch { return false; }
-        const relative = path.relative(dependencyRoot, resolved);
-        if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return false;
-      } else if (entry.isDirectory()) pending.push(candidate);
-    }
+    const canonical = realpathSync.native(directory);
+    if (visited.has(canonical)) continue;
+    visited.add(canonical);
+    const handle = opendirSync(directory);
+    try {
+      for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
+        assertInputActive();
+        if (++entries > inputLimits().maxFiles) throw new Error("Dependency traversal exceeded maxFiles budget");
+        const candidate = path.join(directory, entry.name);
+        accountInput(candidate, 0);
+        if (entry.isSymbolicLink()) {
+          let resolved: string;
+          try { resolved = realpathSync.native(candidate); } catch { return false; }
+          const relative = path.relative(dependencyRoot, resolved);
+          if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return false;
+        } else if (entry.isDirectory()) pending.push(candidate);
+      }
+    } finally { handle.closeSync(); }
   }
   symlinkSync(path.join(source, "node_modules"), path.join(target, "node_modules"), process.platform === "win32" ? "junction" : "dir");
   return true;
 }
+function remapInputPath(value: string | undefined, source: string, target: string): string | undefined {
+  if (!value || !path.isAbsolute(value)) return value;
+  const rel = path.relative(source, canonicalPathParent(value));
+  return !rel.startsWith(`..${path.sep}`) && rel !== ".." ? path.join(target, rel) : value;
+}
+
 function remapOptions(options: RunOptions, source: string, target: string): RunOptions {
-  const remap = (value: string | undefined): string | undefined => {
-    if (!value || !path.isAbsolute(value)) return value;
-    const rel = path.relative(source, canonicalPathParent(value));
-    return !rel.startsWith(`..${path.sep}`) && rel !== ".." ? path.join(target, rel) : value;
-  };
-  return { ...options, cwd: target, config: remap(options.config), spec: remap(options.spec), baseline: remap(options.baseline) };
+  return { ...options, cwd: target,
+    config: remapInputPath(options.config, source, target), spec: remapInputPath(options.spec, source, target),
+    baseline: remapInputPath(options.baseline, source, target) };
 }
 
 export async function analyze(options: RunOptions): Promise<Evidence> {
-  retainSigningKey();
+  return analyzeInFreshProcess(options, true);
+}
+
+/** Internal entry for transports that return evidence in memory. */
+export function analyzeWithoutArtifactOutputs(options: RunOptions, baselineCapturePath?: string): Promise<Evidence> {
+  return analyzeInFreshProcess(options, false, baselineCapturePath);
+}
+
+/** Internal worker entry. Public callers use analyze so module state never crosses runs. */
+export async function analyzeInCurrentProcess(options: RunOptions, temporaryRoot?: string, prepareArtifactOutputs = true, baselineCapturePath?: string): Promise<Evidence> {
   const protocol = options.protocol ?? 2;
   const timeout = options.timeoutMs ?? 180_000;
   if (!Number.isSafeInteger(timeout) || timeout < 1) throw new Error("timeoutMs must be a positive integer");
+  const limitsInput = resolveInputLimits(options.inputLimits);
   const controller = new AbortController();
+  const cancel = () => controller.abort(options.signal?.reason);
+  options.signal?.addEventListener("abort", cancel, { once: true });
+  if (options.signal?.aborted) cancel();
   const deadlineAt = Date.now() + timeout;
   const deadline = setTimeout(() => controller.abort(), timeout);
   let execution: Awaited<ReturnType<typeof createExecutionSnapshot>> | undefined;
   let reusedDependencies = false;
-  return withGitExecutionBudget({ signal: controller.signal, deadline: deadlineAt }, async () => {
+  const reportSpool = options.reportsDir && temporaryRoot ? path.join(temporaryRoot, "retained-reports") : options.reportsDir;
+  return withReportArchive(reportSpool, () => withInputBudget({ limits: limitsInput, signal: controller.signal, deadline: deadlineAt }, () => withGitExecutionBudget({ signal: controller.signal, deadline: deadlineAt }, async () => {
   try {
     const sourceRoot = await repositoryRoot(path.resolve(options.cwd));
-    if ((options.base !== undefined || options.head !== undefined) && options.isolate !== false) {
-      execution = await createExecutionSnapshot(sourceRoot, options.head ?? "HEAD");
-      reusedDependencies = await provisionMatchingNodeDependencies(sourceRoot, execution.root, options.head ?? "HEAD");
+    const requestedRange = options.base !== undefined || options.head !== undefined ? await resolveSnapshotRefs(sourceRoot, options) : null;
+    if (requestedRange?.head && options.isolate !== false) {
+      execution = await createExecutionSnapshot(sourceRoot, requestedRange.head);
+      reusedDependencies = await provisionMatchingNodeDependencies(sourceRoot, execution.root, requestedRange.head);
     }
     const root = execution?.root ?? sourceRoot;
     const input = remapOptions(options, sourceRoot, root);
-    const excluded = artifactPaths({ ...options, cwd: sourceRoot }).map(canonicalPathParent);
-    if (protocol === 2) assertArtifactDestinations(excluded);
+    const finalPaths = prepareArtifactOutputs ? artifactPaths(options) : [];
+    assertArtifactLayout(finalPaths, options.reportsDir);
+    const destinations = finalPaths.flatMap((file) => [file, `${file}.patchprove-lock`]).map(canonicalPathParent);
+    const reportDestination = options.reportsDir ? canonicalPathParent(path.resolve(options.cwd, options.reportsDir)) : null;
+    if (reportDestination && existsSync(reportDestination)) {
+      const relative = path.relative(sourceRoot, reportDestination);
+      if (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
+        if (!statSync(reportDestination).isDirectory()) throw new Error("Report destination must be a directory");
+        for (const entry of readdirSync(reportDestination, { withFileTypes: true })) {
+          if (entry.isDirectory() && /^\.patchprove-pending-[a-zA-Z0-9]{6}$/.test(entry.name)) {
+            // Another publisher may be copying into its private directory. Require it to disappear
+            // before excluding this destination, so an unrelated matching name cannot hide inputs.
+            const pending = path.join(reportDestination, entry.name);
+            const until = Math.min(deadlineAt, Date.now() + 3000);
+            while (existsSync(pending) && Date.now() < until) await wait(25, undefined, { signal: controller.signal });
+            if (!existsSync(pending)) continue;
+          }
+          if (!entry.isDirectory() || !/^run-[a-f0-9-]{36}$/.test(entry.name)) throw new Error("Report destination contains unrelated repository input");
+          const index = readJsonInput(path.join(reportDestination, entry.name, "index.json")) as Record<string, unknown>;
+          if (!index || index.kind !== "patchprove-machine-report-archive") throw new Error("Report destination contains unrelated repository input");
+        }
+      }
+    }
+    const excluded = [...destinations, ...(reportDestination ? [reportDestination] : []),
+      ...(temporaryRoot ? [canonicalPathParent(temporaryRoot)] : [])];
+    if (protocol === 2) assertArtifactDestinations(destinations);
     const relativeExclusions = excluded.map((file) => path.relative(sourceRoot, file)).filter((file) => file !== ".." && !file.startsWith(`..${path.sep}`) && !path.isAbsolute(file));
     const trackedInputs = [...new Set((await checkedGit(sourceRoot, ["ls-files", "--cached", "-z"])).split("\0").filter(Boolean)
       .concat(execution ? (await checkedGit(root, ["ls-files", "--cached", "-z"])).split("\0").filter(Boolean) : []))];
     if (protocol === 2) assertArtifactInputs(excluded, trackedInputs.map((file) => path.join(sourceRoot, file)));
     for (const relative of relativeExclusions) if (relative === ".git" || relative.startsWith(`.git${path.sep}`)) throw new Error("Artifact destinations must stay outside Git metadata");
     if (reusedDependencies) relativeExclusions.push("node_modules");
-    const snapshotOptions = { base: options.base, head: options.head, excludePaths: relativeExclusions };
+    const snapshotOptions = { base: requestedRange?.base ?? undefined, head: requestedRange?.head ?? undefined, excludePaths: relativeExclusions };
     const gitSnapshot = await collectGitSnapshot(root, snapshotOptions);
     const before = gitSnapshot.identity ?? await captureSnapshotIdentity(root, snapshotOptions);
     const config = resolveConfig(root, input);
     const contract = loadContract(root, input.spec ?? config.spec ?? undefined);
-    const baselinePath = findBaselinePath(root, { explicit: input.baseline, fromConfig: config.baseline });
-    const baselineInput = baselinePath ? loadBaselineInput(baselinePath) : null;
+    const capturePath = prepareArtifactOutputs ? undefined : remapInputPath(baselineCapturePath, sourceRoot, root);
+    const baselinePath = findBaselinePath(root, { explicit: input.baseline, fromConfig: config.baseline, capturePath });
+    if (config.failOnNewGaps && !baselinePath) throw new Error("failOnNewGaps requires a baseline; create one with patchprove baseline save");
+    let baselineInput = baselinePath ? loadBaselineInput(baselinePath) : null;
+    // A refresh reads/validates the previous pack and omits it from the patch,
+    // then captures an independent baseline instead of a comparison with itself.
+    if (baselinePath && capturePath && canonicalPathParent(baselinePath) === canonicalPathParent(capturePath)) baselineInput = null;
     const baseline = baselineInput?.evidence ?? null;
     const originalPolicy = policyFor(config, protocol, contract, baselineInput?.identity ?? null);
     const policy = portablePolicy(originalPolicy, root, sourceRoot);
@@ -221,19 +320,21 @@ export async function analyze(options: RunOptions): Promise<Evidence> {
     const allowPlugins = protocol === 1 || options.allowPlugins === true;
     const autoDirectory = path.join(root, ".patchprove", "plugins");
     const hasPlugins = config.plugins.length > 0 || Boolean(process.env.PATCHPROVE_PLUGINS) || existsSync(autoDirectory) && readdirSync(autoDirectory).some((file) => /\.(?:mjs|cjs|js)$/i.test(file));
-    const plugins = await resolveLanguagePlugins(root, { configPlugins: allowPlugins ? config.plugins : [], allowAuto: allowPlugins,
+    const pluginSession = await resolveLanguagePluginSession(root, { configPlugins: allowPlugins ? config.plugins : [], allowAuto: allowPlugins,
       env: allowPlugins ? process.env : { ...process.env, PATCHPROVE_PLUGINS: "" } });
+    const plugins = pluginSession.plugins;
+    policy.pluginSetHash = pluginSetHash(pluginSession.provenance, root);
+    const { baseline: _baselinePolicy, hash: _policyHash, ...effectivePolicy } = policy;
+    policy.hash = hashCanonical(effectivePolicy);
     const context = createPluginContext(root, existing);
     const graph = buildImportGraph(root, existing, plugins, undefined, context);
     let baseGraph;
     let baseContext;
-    if (files.some((file) => file.status === "deleted") && before.base) {
-      const ref = before.mergeBase ?? before.base;
-      const oldFiles = await listVersionedFiles(root, ref);
-      const contents = new Map<string, string | null>();
-      for (const file of oldFiles.filter((file) => /\.(?:[cm]?[jt]sx?|py|go|rs|java|json|toml|gradle|kts)$/.test(file) || /(^|\/)go\.mod$/.test(file))) contents.set(file, await readVersionedFile(root, ref, file));
-      baseContext = { cwd: root, existing: new Set(oldFiles), readFile: (file: string) => contents.get(file) ?? null };
-      baseGraph = buildImportGraph(root, new Set(oldFiles), plugins, baseContext.readFile, baseContext);
+    if (before.base && files.some((file) => file.status === "deleted" && pluginForPath(file.path, plugins))) {
+      const history = await readHistoricalInputs(root, before.mergeBase ?? before.base, (file) =>
+        shouldIndexPath(file) && (Boolean(pluginForPath(file, plugins)) || /(?:\.(?:json|toml|gradle|kts|xml)|(?:^|\/)go\.(?:mod|work))$/.test(file)));
+      baseContext = { cwd: root, existing: history.files, readFile: (file: string) => history.contents.get(file) ?? null };
+      baseGraph = buildImportGraph(root, history.files, plugins, baseContext.readFile, baseContext);
     }
     const adapters = loadAdapterEvidence(options.adapterInputs ?? [], { cwd: sourceRoot, snapshotHash: before.contentHash });
     let coverage = loadCoverageMap(root);
@@ -246,32 +347,149 @@ export async function analyze(options: RunOptions): Promise<Evidence> {
     }
     const impact = buildImpact(files, existing, { ignorePaths: config.ignorePaths, coverage, graph, plugins, pluginContext: context, baseGraph, basePluginContext: baseContext });
     const tools = detectTools(root, { deadlineAt, signal: controller.signal });
+    const javaFileEncoding = declaredJavaFileEncoding();
+    const environment = {
+      platform: process.platform, arch: process.arch, nodeVersion: process.version,
+      gitVersion: (await checkedGit(root, ["--version"])).trim(),
+      tools: Object.entries(tools).filter(([name, value]) => name.endsWith("Bin") && typeof value === "string").map(([field, value]) => {
+        const name = field.slice(0, -3);
+        return { name, version: tools.versions?.[name === "maven" ? "mvn" : name] ?? null, path: realpathSync.native(value as string) };
+      }).sort((a, b) => a.name.localeCompare(b.name)),
+      dependencyLocks: [...existing].filter((file) => /(^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|go\.sum|poetry\.lock|uv\.lock|Pipfile\.lock)$/.test(file))
+        .sort().map((file) => ({ path: file, hash: createHash("sha256").update(readBoundedFile(path.join(root, file))).digest("hex") })),
+      inputLimits: limitsInput, hermetic: false as const,
+      parser: JS_PARSER_IDENTITY,
+      javaRuntimes: [...(tools.javaRuntimes ?? [])],
+      plugins: pluginSession.provenance.map((plugin) => ({ ...plugin,
+        entry: plugin.entry ? portablePath(plugin.entry, root, sourceRoot) : null,
+        inputs: plugin.inputs.map((input) => ({ ...input, path: portablePath(input.path, root, sourceRoot) })),
+        unknownDependencies: plugin.unknownDependencies.map((message) => message.replaceAll(root, sourceRoot)) })),
+      ...(javaFileEncoding ? { javaToolOptionsFileEncoding: javaFileEncoding } : {}),
+      configurations: [...existing].filter((file) => /(^|\/)(?:[tj]sconfig[^/]*\.json|package\.json|(?:vitest|vite|jest|eslint)\.config\.[^/]+|\.eslintrc[^/]*|pytest\.ini|pyproject\.toml|conftest\.py|setup\.cfg|tox\.ini|\.gitleaks(?:\.toml|ignore)|gitleaks\.toml|Cargo\.toml|go\.(?:mod|work)|pom\.xml|(?:build|settings)\.gradle(?:\.kts)?|gradle\.properties)$/.test(file))
+        .sort().map((file) => ({ path: file, hash: createHash("sha256").update(readBoundedFile(path.join(root, file))).digest("hex") })),
+    };
     const selected = [...new Set(impact.mappedTests.flatMap((mapped) => mapped.tests))].sort();
-    const plan = planFor(tools, config, selected, files.map((file) => file.path));
+    const toolUnits: ToolUnit[] = [];
+    const projectContexts: Array<{ path: string; cwd: string; tools: DetectedTools; context: ReturnType<typeof createPluginContext>; gates: Partial<Record<"typecheck" | "lint" | "tests" | "secrets", ProjectGatePolicy>> }> = [];
+    const projectScopes: NonNullable<Evidence["projectScopes"]> = [];
+    const inside = (file: string, directory: string) => directory === "." || file === directory || file.startsWith(`${directory}/`);
+    const projectRoots = (config.projects ?? []).map(project => project.path).sort((a, b) => b.length - a.length);
+    const changedTypeScript = new Map<string, string[]>();
+    for (const file of files) {
+      if (file.status === "deleted" || !/\.[cm]?tsx?$/i.test(file.path)) continue;
+      const owner = projectRoots.find(directory => inside(file.path, directory)) ?? ".";
+      if (!changedTypeScript.has(owner)) changedTypeScript.set(owner, []);
+      changedTypeScript.get(owner)!.push(file.path);
+    }
+    if (!config.projects?.some((project) => project.path === ".")) {
+      toolUnits.push(...configuredToolUnits(root, "typecheck", tools, config.gates.typecheck, undefined, changedTypeScript.get(".")), ...configuredToolUnits(root, "lint", tools, config.gates.lint));
+    }
+    for (const project of config.projects ?? []) {
+      const requestedDirectory = path.resolve(root, project.path);
+      const directory = realpathSync.native(requestedDirectory);
+      const relative = path.relative(realpathSync.native(root), directory);
+      if (!statSync(directory).isDirectory() || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error(`Project directory must stay inside the repository: ${project.path}`);
+      const policyPath = config.sourcePath ? path.relative(root, config.sourcePath).split(path.sep).join("/") : null;
+      const applicable = [...files.map((file) => file.path), ...selected].some((file) => inside(file, project.path)) || files.some((file) => file.path === policyPath);
+      projectScopes.push({ path: project.path, applicable, reason: applicable ? "Changed paths, selected tests, or repository policy affect this project" : "No changed paths or selected tests in this project" });
+      if (!applicable) continue;
+      const detected = detectTools(directory, { deadlineAt, signal: controller.signal });
+      detected.versions = { ...detected.versions };
+      for (const [flag, binary, version] of [["typescript", "tscBin", "tsc"], ["eslint", "eslintBin", "eslint"], ["pyright", "pyrightBin", "pyright"], ["mypy", "mypyBin", "mypy"], ["ruff", "ruffBin", "ruff"], ["vitest", "vitestBin", "vitest"], ["jest", "jestBin", "jest"]] as const) {
+        if (detected[flag] && !detected[binary] && tools[binary]) { detected[binary] = tools[binary]; if (tools.versions?.[version]) detected.versions[version] = tools.versions[version]; }
+      }
+      if (!detected.vitest && !detected.jest) {
+        if (tools.vitestBin) { detected.vitest = true; detected.vitestBin = tools.vitestBin; if (tools.versions?.vitest) detected.versions.vitest = tools.versions.vitest; }
+        else if (tools.jestBin) { detected.jest = true; detected.jestBin = tools.jestBin; if (tools.versions?.jest) detected.versions.jest = tools.versions.jest; }
+      }
+      const gates = Object.fromEntries(Object.entries(project.gates).map(([gate, declared]) => {
+        const expiresAt = declared.expiresAt === undefined ? Infinity : Date.parse(declared.expiresAt) + (declared.expiresAt.includes("T") ? 0 : 86_400_000);
+        return [gate, expiresAt <= Date.now() ? { ...declared, mode: "required", reason: `Previous ${gate} policy expired: ${declared.expiresAt}` } : declared];
+      })) as typeof project.gates;
+      const localFiles = new Set([...existing].filter((file) => inside(file, project.path)).map((file) => project.path === "." ? file : file.slice(project.path.length + 1)));
+      projectContexts.push({ path: project.path, cwd: directory, tools: detected, context: createPluginContext(directory, localFiles), gates });
+      for (const gate of ["typecheck", "lint"] as const) {
+        const projectPolicy = gates[gate] ?? { mode: "optional" as const };
+        toolUnits.push(...configuredToolUnits(directory, gate, detected, config.gates[gate], { path: project.path, policy: projectPolicy, repositoryRoot: root }, gate === "typecheck" ? changedTypeScript.get(project.path) : []));
+      }
+      environment.tools.push(...Object.entries(detected).filter(([name, value]) => name.endsWith("Bin") && typeof value === "string").map(([name, value]) => ({ name: `${project.path}:${name.slice(0, -3)}`, version: detected.versions?.[name.slice(0, -3) === "maven" ? "mvn" : name.slice(0, -3)] ?? null, path: realpathSync.native(value as string) })));
+      environment.javaRuntimes.push(...(detected.javaRuntimes ?? []).map((runtime) => ({ ...runtime, project: project.path })));
+    }
+    const testUnits: TestUnit[] = [];
+    const owner = (file: string) => projectContexts.filter((project) => inside(file, project.path)).sort((a, b) => b.path.length - a.path.length)[0];
+    const rootFiles = selected.filter((file) => !owner(file));
+    testUnits.push(...testExecutionUnits(rootFiles, plugins, context).map((unit) => config.gates.tests ? unit : { ...unit, required: false, inactiveReason: "Disabled by config (gates.tests: false)" }));
+    for (const project of projectContexts) {
+      const declared = project.gates.tests ?? { mode: "optional" as const };
+      let projectTests = selected.filter((file) => owner(file) === project);
+      if (!projectTests.length && declared.mode === "required") {
+        projectTests = [...existing].filter((file) => owner(file) === project && plugins.some((plugin) => plugin.isTestFile(file, context)));
+      }
+      const prefix = project.path === "." ? "" : `${project.path}/`;
+      const scoped = testExecutionUnits(projectTests.map((file) => prefix ? file.slice(prefix.length) : file), plugins, project.context, { project: project.path });
+      const required = declared.mode === "required" || config.gates.tests && declared.mode !== "not-applicable";
+      const inactiveReason = declared.mode === "not-applicable" ? `Not applicable: ${declared.reason}` : !required ? "Disabled by config (gates.tests: false)" : undefined;
+      for (const unit of scoped) {
+        testUnits.push({ ...unit, sourceFiles: unit.sourceFiles.map((file) => `${prefix}${file}`),
+          scope: unit.granularity === "file" ? unit.scope.map((file) => `${prefix}${file}`) : unit.scope.map((item) => `${item.slice(0, item.indexOf(":") + 1)}${path.posix.join(project.path, item.slice(item.indexOf(":") + 1))}`),
+          tools: project.tools, required, inactiveReason, policy: { ...declared, project: project.path } });
+      }
+      if (!scoped.length && project.gates.tests) {
+        testUnits.push({ id: `tests:unconfigured:project:${project.path}`, plugin: { id: "unconfigured", languages: [], extensions: [], isTestFile: () => false, testCandidates: () => [] },
+          sourceFiles: [], commandFiles: [], scope: [project.path], granularity: "file", cwd: project.cwd, required, policy: { ...declared, project: project.path },
+          inactiveReason: inactiveReason ?? "Required tests have no known execution scopes" });
+      }
+    }
+    const secretProjects = projectContexts.filter((project) => project.gates.secrets?.mode === "required");
+    const secretFiles = (config.gates.secrets ? files : files.filter((file) => secretProjects.some((project) => inside(file.path, project.path))))
+      .filter((file) => owner(file.path)?.gates.secrets?.mode !== "not-applicable");
+    const plan = planFor(config, toolUnits, testUnits, selected, secretFiles.map((file) => file.path));
+    if (!config.gates.secrets) for (const project of secretProjects) {
+      const scope = secretFiles.filter((file) => inside(file.path, project.path)).map((file) => file.path);
+      if (scope.length) plan.push({ id: `plan:secrets:project:${project.path}`, checkId: "secrets", scope, required: true, reason: "Project requires scanning selected added lines", policy: { ...project.gates.secrets!, project: project.path } });
+    }
     const limits = { timeoutMs: timeout, maxOutputBytes: options.maxOutputBytes ?? 1024 * 1024, signal: controller.signal };
-    const [typecheck, lint, tests, secretScan] = await Promise.all([
-      runTypecheck(root, tools, config.gates.typecheck, limits), runLint(root, tools, config.gates.lint, limits),
-      runAffectedTests(root, tools, selected, config.gates.tests, plugins, context, limits),
-      runSecretScan(root, tools, files, gitSnapshot.range, config.gates.secrets, limits),
-    ]);
+    const [typecheck, lint, tests, secretScan] = await waitForAllOperations([
+      runTypecheck(root, tools, config.gates.typecheck, limits, toolUnits.filter((unit) => unit.checkId === "typecheck")), runLint(root, tools, config.gates.lint, limits, toolUnits.filter((unit) => unit.checkId === "lint")),
+      runAffectedTests(root, tools, selected, config.gates.tests, plugins, context, limits, testUnits),
+      runSecretScan(root, tools, secretFiles, gitSnapshot.range, config.gates.secrets || secretProjects.length > 0, limits),
+    ], controller);
+    for (const project of projectContexts.filter((project) => project.gates.secrets?.mode === "not-applicable")) {
+      const id = `secrets:project:${project.path}:not-applicable`, reason = `Not applicable: ${project.gates.secrets!.reason}`;
+      const record: ExecutionRecord = { id, checkId: "secrets", scope: [project.path], cwd: project.cwd, status: "not-applicable", required: false, reason, command: null, args: [], exitCode: null, durationMs: 0 };
+      secretScan.check.records = [...(secretScan.check.records ?? []), record];
+      plan.push({ id: `plan:${id}`, unitId: id, checkId: "secrets", scope: record.scope, required: false, reason, policy: { ...project.gates.secrets!, project: project.path } });
+    }
+    const changedPluginInputs = pluginSession.changedInputs();
     const after = await (async () => {
-      try { return await captureSnapshotIdentity(root, snapshotOptions); }
+      try {
+        const captured = await captureSnapshotIdentity(root, snapshotOptions);
+        if (requestedRange) {
+          const current = await resolveSnapshotRefs(sourceRoot, options);
+          if (current.base !== requestedRange.base || current.head !== requestedRange.head) {
+            return { ...captured, consistent: false, reason: "The requested Git refs changed during verification" };
+          }
+        }
+        return captured;
+      }
       catch (error) {
         if (!controller.signal.aborted && Date.now() < deadlineAt) throw error;
         controller.abort();
         return { ...before, consistent: false, reason: "Verification deadline prevented the final snapshot check" };
       }
     })();
+    const changedSnapshot = before.contentHash !== after.contentHash || before.tree !== after.tree || before.patchHash !== after.patchHash;
     const checks = [typecheck, lint, tests, secretScan.check];
     const records: ExecutionRecord[] = checks.flatMap((check) => check.records ?? []);
     records.push(...adapters.records);
     let evidence = buildEvidence({ cwd: path.resolve(options.cwd), root: sourceRoot, range: gitSnapshot.range, impact, checks,
       gaps: collectGaps(impact, checks, tools, plugins), findings: [...pathFindings(impact.changedFiles), ...secretScan.findings, ...failedCheckFindings(checks)], acceptGaps: config.acceptGaps });
-    evidence = { ...evidence, schemaVersion: protocol === 1 ? COMPAT_SCHEMA_VERSION : SCHEMA_VERSION, toolVersion: TOOL_VERSION,
-      snapshot: { ...before, consistent: before.consistent && after.consistent && before.contentHash === after.contentHash,
-        ...((before.contentHash !== after.contentHash || !after.consistent) ? { reason: "Verification inputs changed during execution" } : {}) },
-      executionRecords: records, verificationPlan: plan, effectivePolicy: policy,
+    evidence = { ...evidence, repo: { ...evidence.repo, ...(config.repositoryId ? { repositoryId: config.repositoryId } : {}) }, schemaVersion: protocol === 1 ? COMPAT_SCHEMA_VERSION : SCHEMA_VERSION, toolVersion: TOOL_VERSION,
+      snapshot: { ...before, consistent: before.consistent && after.consistent && !changedSnapshot,
+        ...(changedSnapshot ? { reason: "Verification inputs changed during execution" } : !after.consistent ? { reason: after.reason } : {}) },
+      executionRecords: records, verificationPlan: plan, effectivePolicy: policy, environment, resolutionProvenance: graph.provenance, ...(config.projects ? { projectScopes } : {}),
       diagnostics: [...(evidence.diagnostics ?? []), ...(config.diagnostics ?? []), ...adapters.diagnostics,
+        ...(changedPluginInputs.length ? [{ code: "plugin-input-drift", message: "Plugin inputs changed during execution", severity: "error" as const, files: changedPluginInputs.map((file) => portablePath(file, root, sourceRoot)) }] : []),
         ...(!allowPlugins && hasPlugins ? [{ code: "plugins-not-authorized", message: "Local plugins were not executed; use --allow-plugins only for trusted repository code", severity: "error" as const }] : []),
         ...(reusedDependencies ? [{ code: "dependencies-reused", message: "Reused local node_modules after matching all discovered dependency manifests; installed dependency bytes are not a hermetic environment", severity: "warning" as const }] : []),
         ...(controller.signal.aborted ? [{ code: "run-deadline", message: "The total verification deadline was exceeded", severity: "error" as const }] : [])],
@@ -279,18 +497,22 @@ export async function analyze(options: RunOptions): Promise<Evidence> {
     if ([originalPolicy.config, originalPolicy.spec, ...(originalPolicy.spec?.inputs ?? []), originalPolicy.baseline].some((item) => item && fileIdentity(item.path)?.hash !== item.hash)) {
       evidence.snapshot!.consistent = false; evidence.snapshot!.reason = "Policy input changed during execution";
     }
+    if (changedPluginInputs.length) {
+      evidence.snapshot!.consistent = false; evidence.snapshot!.reason = "Plugin inputs changed during execution";
+    }
     evidence.gaps = evidence.gaps.map((gap) => ({ ...gap, fingerprint: gapFingerprint(gap) }));
     evidence.findings = evidence.findings.map((finding) => ({ ...finding, fingerprint: findingFingerprint(finding) }));
     evidence.contract = evaluateContract(contract, evidence);
     if (evidence.contract.source) evidence.contract.source = portablePath(evidence.contract.source, root, sourceRoot);
     if (baseline && baselinePath) evidence.baselineComparison = compareToBaseline(evidence, baseline, portablePath(baselinePath, root, sourceRoot), config.failOnNewGaps);
     evidence.verification = evaluateVerification(evidence, config);
-    return validateEvidence(evidence, "generated evidence");
+    return evidence;
   } finally {
     clearTimeout(deadline);
+    options.signal?.removeEventListener("abort", cancel);
     if (execution) await execution.cleanup();
   }
-  });
+  })), evidence => { evidence.verification = evaluateVerification(evidence); });
 }
 
 export function writeEvidence(outPath: string, evidence: Evidence): string { return writeJsonAtomic(outPath, evidence); }
@@ -300,25 +522,32 @@ export function render(evidence: Evidence, format: RunOptions["format"]): string
 }
 
 export function produceArtifacts(evidence: Evidence, options: RunOptions, signingKey?: string | null): Evidence {
+  options.signal?.throwIfAborted();
+  const material = options.sign ? (signingKey === undefined ? process.env.PATCHPROVE_SIGNING_KEY : signingKey) : null;
+  validateArtifactOptions(options, material);
   const output = outputPath(options, options.out);
   const receiptPath = resolveReceiptPath(options);
+  evidence = relativizeReportArtifacts(evidence, path.dirname(output));
   let result = evidence;
-  const entries: Array<{ path: string; content: string }> = [];
+  const entries: import("./artifacts.js").ArtifactEntry[] = [];
+  const serialize = (value: unknown) => withInputBudget({ limits: options.inputLimits }, () => stringifyBoundedJson(value));
   if (receiptPath) {
     const outcome = failOnOutcomeOf(evidence);
-    const receipt = buildReceipt({ evidence, argv: options.argv ?? process.argv.slice(2), options, exitCode: outcome.failed ? 1 : 0, failOnOutcome: outcome, sign: options.sign, signingKey });
+    const receipt = buildReceipt({ evidence, argv: options.argv ?? process.argv.slice(2), options, exitCode: outcome.failed ? 1 : 0, failOnOutcome: outcome, sign: options.sign, signingKey: material });
     result = attachReceiptRef(evidence, receipt, { path: path.relative(evidence.repo.root, canonicalPathParent(receiptPath)), previousContentHash: findPreviousReceiptHash(evidence.baselineComparison?.baselinePath) });
-    entries.push({ path: receiptPath, content: `${JSON.stringify(receipt, null, 2)}\n` });
+    entries.push({ path: receiptPath, content: serialize(receipt) });
   }
-  entries.push({ path: output, content: `${JSON.stringify(result, null, 2)}\n` });
-  if (options.sarif) entries.push({ path: outputPath(options, options.sarif), content: `${JSON.stringify(toSarif(result), null, 2)}\n` });
+  entries.push({ path: output, content: serialize(result) });
+  if (options.sarif) entries.push({ path: outputPath(options, options.sarif), content: serialize(toSarif(result)) });
+  entries.push(...reportArtifactEntries(result, path.dirname(output)));
   writeArtifactSet(entries, `${output}.manifest.json`);
   return result;
 }
 
 /** Separate the signing secret from any target-controlled plugin or check environment. */
 export async function analyzeAndWrite(options: RunOptions): Promise<{ evidence: Evidence; exitCode: number }> {
-  const signingKey = retainSigningKey();
+  const signingKey = options.sign ? process.env.PATCHPROVE_SIGNING_KEY ?? null : null;
+  validateArtifactOptions(options, signingKey);
   const evidence = produceArtifacts(await analyze(options), options, signingKey);
   return { evidence, exitCode: shouldFailRun(evidence) ? 1 : 0 };
 }

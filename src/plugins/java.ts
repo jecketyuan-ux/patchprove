@@ -70,15 +70,13 @@ export function javaTestCandidates(filePath: string, _ctx?: PluginContext): stri
   return uniqueSorted(candidates);
 }
 
-const IMPORT_RE = /^\s*import\s+(?:static\s+)?([\w.]+)\s*;/gm;
+const IMPORT_RE = /\bimport\s+(?:static\s+)?((?:[\w$]+\.)+(?:[\w$]+|\*))\s*;/g;
 
 export function parseJavaImports(sourceText: string): string[] {
   const specs: string[] = [];
-  IMPORT_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = IMPORT_RE.exec(sourceText))) {
-    const spec = match[1];
-    if (spec && !spec.endsWith(".*")) specs.push(spec);
+  const code = sourceText.replace(/"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, " ");
+  for (const match of code.matchAll(IMPORT_RE)) {
+    specs.push(match[1]!);
   }
   return uniqueSorted(specs);
 }
@@ -214,6 +212,33 @@ export function resolveJavaImport(
   return null;
 }
 
+function resolveJavaImportFiles(from: string, specifier: string, existing: ReadonlySet<string>, ctx?: PluginContext): string[] {
+  const wildcard = specifier.endsWith(".*");
+  let owner = wildcard ? specifier.slice(0, -2) : specifier;
+  const targets: string[] = [];
+  if (wildcard) {
+    const directory = owner.replaceAll(".", "/");
+    for (const file of existing) {
+      if (extname(file) !== ".java") continue;
+      const dir = parentDir(file);
+      const sourceRoot = /(?:^|\/)src\/(?:main|test)\/java(?:\/|$)/.exec(dir);
+      const matches = sourceRoot ? dir.slice(sourceRoot.index + sourceRoot[0].length) === directory
+        : dir === directory || dir.endsWith(`/${directory}`);
+      if (matches) targets.push(file);
+    }
+  }
+  // Imports can name nested classes or their static members. The enclosing
+  // top-level type owns the corresponding source file.
+  while (owner) {
+    const hit = resolveJavaImport(from, owner, existing, ctx);
+    if (hit) { targets.push(hit); break; }
+    const dot = owner.lastIndexOf(".");
+    if (dot < 0) break;
+    owner = owner.slice(0, dot);
+  }
+  return uniqueSorted(targets);
+}
+
 export function javaPackageTests(
   rel: string,
   existing: ReadonlySet<string>,
@@ -280,12 +305,14 @@ function mavenModuleList(tests: string[], projects: readonly JavaSubproject[]): 
 
 export const javaPlugin: LanguagePlugin = {
   id: "java",
+  capabilities: { contractVersion: 1, testedRunners: ["maven@3.9.9", "gradle@8.12.1", "junit@5"], granularity: "file", reportFormats: ["java-junit"], unknownResult: "incomplete" },
   languages: ["java"],
   extensions: [".java"],
   isTestFile: isJavaTestFile,
   testCandidates: javaTestCandidates,
   parseImports: (sourceText) => parseJavaImports(sourceText),
   resolveImport: resolveJavaImport,
+  resolveImportFiles: resolveJavaImportFiles,
   packageTests: javaPackageTests,
   testCommand(cwd, mappedTests, tools: DetectedTools, ctx?: PluginContext): PluginTestCommand | null {
     const tests = mappedTests.filter((t) => extname(t) === ".java");

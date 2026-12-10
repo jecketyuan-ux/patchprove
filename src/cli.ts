@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { verifyArtifactSet } from "./artifacts.js";
+import { verifyReportArchive } from "./report-archive.js";
 import path from "node:path";
+import { resolveInputLimits, withInputBudget, type InputLimits } from "./input-budget.js";
 import { DEFAULT_BASELINE_REL, writeBaseline } from "./baseline.js";
 import { isCheckId } from "./config.js";
 import { executeHook, isHookAdapter, isHookEvent } from "./hook.js";
 import { executeInitAgent } from "./init-agent.js";
 import { startMcpServer } from "./mcp.js";
 import { readEvidenceFile } from "./mcp-tools.js";
-import { analyze, executeRun } from "./run.js";
+import { analyzeWithoutArtifactOutputs, executeRun } from "./run.js";
 import { collectGitSnapshot } from "./git.js";
 import { defaultReceiptPath, readReceiptFile, verifyReceipt } from "./receipt.js";
 import { TOOL_VERSION, type CheckId, type FailOnLevel, type RunOptions } from "./types.js";
@@ -31,6 +33,7 @@ function addPipelineOptions(cmd: Command): Command {
     .option("--spec <file>", "Explicit SPEC.md or .patchprove/spec.yml")
     .option("--baseline <file>", "Compare open gaps against this evidence.json")
     .option("--out <file>", "Write evidence JSON")
+    .option("--reports-dir <dir>", "Retain original machine reports for offline replay")
     .option("--sarif <file>", "Write SARIF 2.1")
     .option("--receipt [file]", "Write an evidence receipt")
     .option("--no-receipt", "Do not write an evidence receipt")
@@ -41,6 +44,13 @@ function addPipelineOptions(cmd: Command): Command {
     .option("--isolate", "Use an isolated snapshot for a --base/--head range (the default)")
     .option("--timeout-ms <ms>", "Total execution budget in milliseconds")
     .option("--max-output-bytes <bytes>", "Maximum captured tool output")
+    .option("--max-input-file-bytes <bytes>", "Maximum bytes per input file (default 33554432)")
+    .option("--max-input-total-bytes <bytes>", "Maximum distinct input bytes (default 268435456)")
+    .option("--max-input-files <count>", "Maximum distinct input files (default 50000)")
+    .option("--max-json-bytes <bytes>", "Maximum bytes per JSON input (default 8388608)")
+    .option("--max-json-depth <count>", "Maximum JSON nesting depth (default 64)")
+    .option("--max-json-nodes <count>", "Maximum JSON structure budget (default 200000)")
+    .option("--max-graph-edges <count>", "Maximum test/source relationships (default 500000)")
     .option("--allow-plugins", "Allow explicitly configured local plugins")
     .option("--strict-config", "Treat configuration diagnostics as errors")
     .option("--adapter-input <kind:path>", "Import nx, turbo, or testmon execution evidence (repeatable)", collect, [] as string[]);
@@ -76,6 +86,7 @@ function parsePipelineOpts(opts: PipelineCliOptions): Omit<RunOptions, "json" | 
     return "invalid";
   };
   if (failOn === "invalid" || failOnNewGaps === "invalid") return "invalid";
+  if (opts.sign && opts.receipt === false) return invalid("--sign requires a receipt; remove --no-receipt");
   if ((opts.disableGate ?? []).some((id) => !isCheckId(id))) {
     return invalid("--disable-gate must be typecheck, lint, tests, or secrets");
   }
@@ -97,7 +108,19 @@ function parsePipelineOpts(opts: PipelineCliOptions): Omit<RunOptions, "json" | 
     }
     adapterInputs.push({ adapter: adapter as "nx" | "turbo" | "testmon", path: file });
   }
-  const { protocol, timeoutMs, maxOutputBytes, disableGate, adapterInput, ...rest } = opts;
+  const limitFields = { maxFileBytes: "maxInputFileBytes", maxTotalBytes: "maxInputTotalBytes", maxFiles: "maxInputFiles", maxJsonBytes: "maxJsonBytes", maxJsonDepth: "maxJsonDepth", maxJsonNodes: "maxJsonNodes", maxGraphEdges: "maxGraphEdges" } as const;
+  const inputLimits: InputLimits = {};
+  const remaining = { ...opts };
+  for (const [key, field] of Object.entries(limitFields) as Array<[keyof InputLimits, string]>) {
+    const raw = opts[field];
+    if (raw !== undefined) {
+      if (typeof raw !== "string" || !/^\d+$/.test(raw)) return invalid(`${field} must be a positive integer`);
+      inputLimits[key] = Number(raw);
+    }
+    delete remaining[field];
+  }
+  try { resolveInputLimits(inputLimits); } catch (error) { return invalid(error instanceof Error ? error.message : String(error)); }
+  const { protocol, timeoutMs, maxOutputBytes, disableGate, adapterInput, ...rest } = remaining;
   return {
     ...rest,
     cwd: opts.cwd,
@@ -107,11 +130,12 @@ function parsePipelineOpts(opts: PipelineCliOptions): Omit<RunOptions, "json" | 
     protocol: protocol === undefined ? undefined : Number(protocol) as 1 | 2,
     timeoutMs: timeoutMs === undefined ? undefined : Number(timeoutMs),
     maxOutputBytes: maxOutputBytes === undefined ? undefined : Number(maxOutputBytes),
+    ...(Object.keys(inputLimits).length ? { inputLimits } : {}),
     adapterInputs,
   } as Omit<RunOptions, "json" | "format" | "out"> & { out?: string };
 }
 
-const program = new Command();
+const program = new Command().exitOverride((error) => { process.exit(error.exitCode === 0 ? 0 : 2); });
 
 program
   .name("patchprove")
@@ -267,16 +291,17 @@ baseline
       const out = path.resolve(opts.out ?? path.join(root, DEFAULT_BASELINE_REL));
       const evidence = opts.from
         ? readEvidenceFile(opts.from)
-        : await analyze({
+        : await analyzeWithoutArtifactOutputs({
             cwd,
             json: true,
             format: "json",
             out,
+            failOnNewGaps: "none",
             config: opts.config,
             spec: opts.spec,
             base: opts.base,
             head: opts.head,
-          });
+          }, out);
       const written = writeBaseline(out, evidence);
       process.stdout.write(`wrote baseline ${written}\n`);
       process.exitCode = 0;
@@ -291,7 +316,6 @@ const artifacts = program.command("artifacts").description("Verify an artifact s
 artifacts
   .command("verify")
   .description("Verify every artifact's exact bytes against a manifest")
-  .exitOverride((error) => { process.exit(error.exitCode === 0 ? 0 : 2); })
   .argument("<manifest>", "Path to <evidence>.manifest.json")
   .action((manifestPath: string) => {
     try {
@@ -306,6 +330,26 @@ artifacts
 
 const receipt = program.command("receipt").description("Verify or inspect an evidence receipt");
 
+program.command("reports").description("Verify retained machine reports without running project code")
+  .command("verify")
+  .argument("<evidence>", "Path to evidence.json")
+  .option("--max-json-bytes <bytes>", "Maximum bytes per input JSON")
+  .option("--max-json-depth <depth>", "Maximum JSON nesting depth")
+  .option("--max-json-nodes <count>", "Maximum JSON structural tokens")
+  .action((evidencePath: string, opts: { maxJsonBytes?: string; maxJsonDepth?: string; maxJsonNodes?: string }) => {
+    try {
+      const limits: InputLimits = {};
+      for (const key of ["maxJsonBytes", "maxJsonDepth", "maxJsonNodes"] as const) if (opts[key] !== undefined) limits[key] = Number(opts[key]);
+      resolveInputLimits(limits);
+      const result = withInputBudget({ limits }, () => verifyReportArchive(readEvidenceFile(evidencePath), { artifactRoot: path.dirname(path.resolve(evidencePath)) }));
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      process.exitCode = result.ok ? 0 : 1;
+    } catch (error) {
+      process.stderr.write(`patchprove: ${error instanceof Error ? error.message : String(error)}\n`);
+      process.exitCode = 2;
+    }
+  });
+
 receipt
   .command("verify")
   .description("Recompute the evidence content hash and check it against a receipt")
@@ -314,11 +358,16 @@ receipt
   .option("--require-signature", "Reject unsigned receipts")
   .option("--trusted-key <fingerprint>", "Trusted signing public-key fingerprint (repeatable)", collect, [] as string[])
   .option("--allow-legacy", "Allow historical evidence and receipts")
-  .action((evidencePath: string, receiptPath: string | undefined, opts: { requireSignature?: boolean; trustedKey?: string[]; allowLegacy?: boolean }) => {
+  .option("--max-json-bytes <bytes>", "Maximum bytes per input JSON")
+  .option("--max-json-depth <depth>", "Maximum JSON nesting depth")
+  .option("--max-json-nodes <count>", "Maximum JSON structural tokens")
+  .action((evidencePath: string, receiptPath: string | undefined, opts: { requireSignature?: boolean; trustedKey?: string[]; allowLegacy?: boolean; maxJsonBytes?: string; maxJsonDepth?: string; maxJsonNodes?: string }) => {
     try {
-      const evidence = readEvidenceFile(evidencePath);
       const resolvedReceipt = path.resolve(receiptPath ?? defaultReceiptPath(evidencePath));
-      const receiptDoc = readReceiptFile(resolvedReceipt);
+      const limits: InputLimits = {};
+      for (const key of ["maxJsonBytes", "maxJsonDepth", "maxJsonNodes"] as const) if (opts[key] !== undefined) limits[key] = Number(opts[key]);
+      resolveInputLimits(limits);
+      const [evidence, receiptDoc] = withInputBudget({ limits }, () => [readEvidenceFile(evidencePath), readReceiptFile(resolvedReceipt)] as const);
       const result = verifyReceipt(evidence, receiptDoc, undefined, {
         requireSignature: opts.requireSignature,
         trustedKeyFingerprints: opts.trustedKey,

@@ -239,46 +239,63 @@ export function resolveRustImport(
   return null;
 }
 
-function crateDependencyRoots(crate: CargoCrate, crates: CargoCrate[], ctx?: PluginContext): string[] {
-  const manifest = readProjectFile(ctx, crate.path ? `${crate.path}/Cargo.toml` : "Cargo.toml") ?? "";
-  const roots = new Set<string>();
-  let section = "";
+interface CargoDependency {
+  path?: string;
+  package?: string;
+  workspace?: boolean;
+}
+
+/** Cargo accepts inline, dotted and dedicated-table dependency declarations. */
+function cargoDependencies(manifest: string, workspace: boolean): Map<string, CargoDependency> {
+  const dependencies = new Map<string, CargoDependency>();
+  const sectionPattern = workspace
+    ? /^workspace\.dependencies(?:\.(["']?[\w-]+["']?))?$/
+    : /^(?:target\..+\.)?(?:dev-|build-)?dependencies(?:\.(["']?[\w-]+["']?))?$/;
+  let section: RegExpExecArray | null = null;
   for (const rawLine of manifest.split(/\r?\n/)) {
-    const line = rawLine.replace(/\s+#.*$/, "");
-    const header = /^\s*\[([^\]]+)\]/.exec(line)?.[1];
-    if (header) {
-      section = header;
-      const dependency = /(?:^|\.)(?:dev-|build-)?dependencies\.([\w-]+)$/.exec(header)?.[1];
-      if (dependency) {
-        const hit = crates.find((candidate) => candidate.name === dependency);
-        if (hit) roots.add(hit.path);
-      }
+    const line = rawLine.trim();
+    if (line.startsWith("[")) {
+      const header = /^\[([^\]]+)\]/.exec(line);
+      section = header ? sectionPattern.exec(header[1]!.trim()) : null;
       continue;
     }
-    if (!/(?:^|\.)(?:dev-|build-)?dependencies(?:\.|$)/.test(section)) continue;
-    const entry = /^\s*([\w-]+)\s*=\s*(.*)$/.exec(line);
+    if (!section) continue;
+    const entry = /^(?:["']([\w-]+)["']|([\w-]+))(?:\s*\.\s*([\w-]+))?\s*=\s*(.*)$/.exec(line);
     if (!entry) continue;
-    const key = entry[1] ?? "";
-    const value = entry[2] ?? "";
-    const packageName = /\bpackage\s*=\s*["']([^"']+)/.exec(value)?.[1];
-    const pathValue = /\bpath\s*=\s*["']([^"']+)/.exec(value)?.[1];
-    const dedicatedName = /(?:^|\.)(?:dev-|build-)?dependencies\.([\w-]+)$/.exec(section)?.[1];
-    const resolvedPath = pathValue ? normalizeRel(path.posix.join(crate.path || ".", pathValue)) : null;
-    const hit = crates.find((candidate) => candidate.path === resolvedPath || candidate.name === (packageName ?? dedicatedName ?? key));
-    if (hit) roots.add(hit.path);
-    // Dedicated [dependencies.alias] tables use one field per line.
-    if (dedicatedName && key === "path") {
-      const target = /^["']([^"']+)/.exec(value)?.[1];
-      const hitByPath = target ? crates.find((candidate) => candidate.path === normalizeRel(path.posix.join(crate.path || ".", target))) : null;
-      if (hitByPath) roots.add(hitByPath.path);
+    const dedicatedName = section[1]?.replace(/^["']|["']$/g, "");
+    const key = entry[1] ?? entry[2]!;
+    const name = dedicatedName ?? key;
+    const field = dedicatedName ? key : entry[3];
+    const value = entry[4]!;
+    const dependency = dependencies.get(name) ?? {};
+    if (field === "path" || field === "package") {
+      dependency[field] = /^["']([^"']+)["']/.exec(value)?.[1];
+    } else if (field === "workspace") {
+      dependency.workspace = /^true\b/.test(value);
+    } else if (!field && value.startsWith("{")) {
+      dependency.path = /\bpath\s*=\s*["']([^"']+)["']/.exec(value)?.[1];
+      dependency.package = /\bpackage\s*=\s*["']([^"']+)["']/.exec(value)?.[1];
+      dependency.workspace = /\bworkspace\s*=\s*true\b/.test(value);
     }
-    if (dedicatedName && key === "package") {
-      const target = /^["']([^"']+)/.exec(value)?.[1];
-      const hitByName = crates.find((candidate) => candidate.name === target);
-      if (hitByName) roots.add(hitByName.path);
-    }
+    dependencies.set(name, dependency);
   }
-  return [...roots];
+  return dependencies;
+}
+
+function crateDependencyRoots(crate: CargoCrate, crates: CargoCrate[], workspace: Map<string, CargoDependency>, ctx?: PluginContext): string[] {
+  const manifest = readProjectFile(ctx, crate.path ? `${crate.path}/Cargo.toml` : "Cargo.toml") ?? "";
+  const roots: string[] = [];
+  for (const [name, member] of cargoDependencies(manifest, false)) {
+    const dependency = member.workspace ? workspace.get(name) : member;
+    if (!dependency) continue;
+    const base = member.workspace ? "." : crate.path || ".";
+    const dependencyPath = dependency.path === undefined ? undefined : normalizeRel(path.posix.join(base, dependency.path));
+    const target = dependencyPath === undefined
+      ? crates.find((candidate) => candidate.name === (dependency.package ?? name))
+      : crates.find((candidate) => candidate.path === dependencyPath);
+    if (target) roots.push(target.path);
+  }
+  return roots;
 }
 
 export function rustPackageTests(
@@ -292,27 +309,34 @@ export function rustPackageTests(
   const crates = loadCargoCrates(ctx);
   // Cargo package tests exercise the crate as a unit. Include transitive
   // dependents even when a use path refers to an exported symbol, not a file.
-  let added = true;
-  while (added) {
-    added = false;
-    for (const crate of crates) {
-      if (roots.has(crate.path)) continue;
-      if (crateDependencyRoots(crate, crates, ctx).some((dependency) => roots.has(dependency))) {
-        roots.add(crate.path);
-        added = true;
-      }
+  const workspace = cargoDependencies(readProjectFile(ctx, "Cargo.toml") ?? "", true);
+  const dependents = new Map<string, string[]>();
+  for (const crate of crates) {
+    for (const dependency of crateDependencyRoots(crate, crates, workspace, ctx)) {
+      const list = dependents.get(dependency);
+      if (list) list.push(crate.path);
+      else dependents.set(dependency, [crate.path]);
     }
+  }
+  for (const root of roots) {
+    for (const dependent of dependents.get(root) ?? []) roots.add(dependent);
   }
   return uniqueSorted([...existing].filter((file) => isRustTestFile(file, ctx) && roots.has(findCrateRoot(file, ctx))));
 }
 
 export const rustPlugin: LanguagePlugin = {
   id: "rust",
+  capabilities: { contractVersion: 1, testedRunners: ["cargo@1.85.0"], granularity: "crate", reportFormats: ["cargo-harness"], unknownResult: "incomplete" },
   languages: ["rust"],
   extensions: [".rs"],
   isTestFile: isRustTestFile,
   testCandidates: rustTestCandidates,
   parseImports: (sourceText) => parseRustImports(sourceText),
+  classifyImport(_from, specifier, ctx) {
+    const first = specifier.split("::")[0] ?? "";
+    if (["std", "core", "alloc"].includes(first)) return "builtin";
+    return /^(?:mod:|crate::|self::|super::)/.test(specifier) || loadCargoCrates(ctx).some((crate) => crate.name.replaceAll("-", "_") === first) ? "internal" : "external";
+  },
   resolveImport: resolveRustImport,
   packageTests: rustPackageTests,
   testCommand(cwd, mappedTests, tools: DetectedTools, ctx?: PluginContext): PluginTestCommand | null {

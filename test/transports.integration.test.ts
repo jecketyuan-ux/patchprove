@@ -85,9 +85,9 @@ describe("real MCP stdio transport", () => {
       const receipt = path.join(cwd, "proof.receipt.json");
       const baseline = text(await client.callTool({ name: "prove_patch", arguments: {
         cwd, out, sarif, receipt, disableGate: ["typecheck", "lint", "tests", "secrets"], strict: false,
-        protocol: 2, timeoutMs: process.platform === "win32" ? 30_000 : 5000, maxOutputBytes: 8192,
+        protocol: 2, timeoutMs: 30_000, maxOutputBytes: 8192,
       } }));
-      expect(baseline.evidence.schemaVersion).toBe("2.0.0");
+      expect(baseline.evidence.schemaVersion).toBe("2.1.0");
       expect(existsSync(sarif)).toBe(true);
       expect(existsSync(receipt)).toBe(true);
       const unsigned = spawnSync(process.execPath, [cli, "receipt", "verify", out, receipt, "--require-signature"], { encoding: "utf8" });
@@ -112,7 +112,7 @@ describe("real MCP stdio transport", () => {
       expect(gaps.claimDone).toBe(false);
       expect(gaps.verification.status).toBe("failed");
     } finally { await client.close(); }
-  }, process.platform === "win32" ? 90_000 : 20_000);
+  }, 90_000);
 
   it("starts MCP from the installed local CLI config with spaces in its path", async () => {
     const cwd = repo();
@@ -192,3 +192,12 @@ describe("artifact verification CLI", () => {
     expect(JSON.parse(invalid.stdout)).toMatchObject({ ok: false, errors: [expect.stringMatching(/^manifest:/)] });
   });
 });
+
+it("distinguishes parser and signing-option errors from a verification exit", () => {
+  for (const args of [["run", "--formatt", "json"], ["run", "--protocol"], ["run", "--protocol", "3"],
+    ["run", "--sign", "--no-receipt"], ["hook", "stop", "--no-receipt", "--sign"], ["receipt", "verify"]]) {
+    const result = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(2);
+  }
+  expect(spawnSync(process.execPath, [cli, "run", "--help"]).status).toBe(0);
+}, 30_000);

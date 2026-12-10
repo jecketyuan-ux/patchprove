@@ -1,5 +1,7 @@
+import { waitForAllOperations } from "./exec.js";
 import { normalizeGitPath } from "./paths.js";
 import {
+  bindSnapshotHash,
   captureSnapshotIdentity,
   captureWorktreeTree,
   checkedGit,
@@ -92,7 +94,7 @@ export async function collectGitSnapshot(cwd: string, opts: SnapshotOptions): Pr
     const from = refs.mode === "range" ? refs.mergeBase! : refs.currentHead ?? worktree!.emptyTree;
     const to = refs.mode === "range" ? refs.head! : worktree!.tree;
     const env = worktree?.env;
-    const [names, numstat, indexed] = await Promise.all([
+    const [names, numstat, indexed] = await waitForAllOperations([
       checkedGit(root, ["diff", ...snapshotDiffArgs, "--name-status", "-z", from, to, "--", ...pathspecs], { env }),
       checkedGit(root, ["diff", ...snapshotDiffArgs, "--numstat", "-z", from, to, "--", ...pathspecs], { env }),
       checkedGit(root, ["ls-files", "--cached", "-z"]),
@@ -110,7 +112,7 @@ export async function collectGitSnapshot(cwd: string, opts: SnapshotOptions): Pr
     }
     const trackedFiles = worktree ? worktree.files : (await listVersionedFiles(root, refs.head!)).filter((file) => !isSnapshotPathExcluded(file, excluded));
     const identity = await captureSnapshotIdentity(root, opts);
-    if (worktree && identity.tree !== worktree.tree) {
+    if (worktree && (identity.tree !== worktree.tree || identity.contentHash !== bindSnapshotHash(refs, worktree.contentHash))) {
       identity.consistent = false;
       identity.reason = "Working-tree contents changed while collecting the patch";
     }

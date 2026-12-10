@@ -3,6 +3,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
+    globalSetup: ["./test/build.ts"],
     environment: "node",
     // Windows process startup makes Git-backed integration fixtures much slower.
     // Production command deadlines and tests with explicit timeout assertions

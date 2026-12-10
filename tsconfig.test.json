@@ -10,6 +10,6 @@
     "declaration": false,
     "declarationMap": false
   },
-  "include": ["src/**/*.ts", "test/**/*.test.ts", "vitest.config.ts"],
+  "include": ["src/**/*.ts", "test/**/*.test.ts", "test/build.ts", "vitest.config.ts"],
   "exclude": ["node_modules", "dist", "test/fixtures"]
 }

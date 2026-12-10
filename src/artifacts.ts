@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import type { BigIntStats } from "node:fs";
 import path from "node:path";
+import { canonicalPathParent } from "./paths.js";
+import { parseBoundedJson, readBoundedFile } from "./input-budget.js";
 
 export function writeJsonAtomic(destination: string, value: unknown): string {
   return writeTextAtomic(destination, `${JSON.stringify(value, null, 2)}\n`);
@@ -30,21 +32,46 @@ function writeBytesAtomic(destination: string, content: Buffer): string {
   }
 }
 
-export interface ArtifactEntry { path: string; content: string }
+export interface ArtifactEntry { path: string; content: string | Buffer }
+
+/** Validate final destinations, including report members, before creating directories or locks. */
+export function assertArtifactLayout(finalPaths: readonly string[], reportsDir?: string): string[] {
+  const targets = finalPaths.map(canonicalPathParent);
+  const key = (file: string): string => process.platform === "win32" ? file.toLowerCase() : file;
+  const reserved = new Set<string>();
+  const reportRoot = reportsDir ? key(canonicalPathParent(reportsDir)) : undefined;
+  for (const file of [...targets.map(key), ...(reportRoot ? [reportRoot] : [])]) {
+    if (file.split(path.sep).some(part => part.toLowerCase().endsWith(".patchprove-lock"))) {
+      throw new Error("Artifact or report archive destination uses a reserved publication lock path");
+    }
+  }
+  for (const file of targets) {
+    if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Artifact destinations must not be symbolic links");
+    const name = key(file);
+    if (reserved.has(name)) throw new Error("Artifact and manifest paths must be distinct");
+    reserved.add(name);
+  }
+  for (const file of targets) {
+    const lock = key(`${file}.patchprove-lock`);
+    reserved.add(lock);
+  }
+  for (const file of reserved) {
+    if (reportRoot && (file === reportRoot || file.startsWith(reportRoot + path.sep) || reportRoot.startsWith(file + path.sep))) {
+      throw new Error("Report archive directory must be separate from artifact destinations and locks");
+    }
+    let directory = path.dirname(file);
+    while (directory !== path.dirname(directory)) {
+      if (reserved.has(directory)) throw new Error("Artifact destinations overlap a reserved file or lock directory");
+      directory = path.dirname(directory);
+    }
+  }
+  return targets;
+}
 
 /** Publish the manifest last. Readers must validate its digests before consuming a set. */
 export function writeArtifactSet(entries: ArtifactEntry[], manifestPath: string): string {
-  const canonical = (file: string): string => {
-    const resolved = path.resolve(file);
-    mkdirSync(path.dirname(resolved), { recursive: true });
-    if (lstatSync(resolved, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Artifact destinations must not be symbolic links");
-    return path.join(realpathSync.native(path.dirname(resolved)), path.basename(resolved));
-  };
-  const destinations = entries.map((entry) => canonical(entry.path));
-  const manifest = canonical(manifestPath);
-  if (new Set([...destinations, manifest]).size !== destinations.length + 1) {
-    throw new Error("Evidence, receipt, SARIF, and manifest paths must be distinct");
-  }
+  const destinations = assertArtifactLayout([...entries.map(entry => entry.path), manifestPath]);
+  const manifest = destinations.pop()!;
   const runId = randomUUID();
   const locks: Array<{ file: string; fd: number }> = [];
   const staged: Array<{ file: string; target: string; backup?: Buffer }> = [];
@@ -59,7 +86,7 @@ export function writeArtifactSet(entries: ArtifactEntry[], manifestPath: string)
     for (const [index, entry] of entries.entries()) {
       const target = destinations[index]!;
       const file = `${target}.${runId}.tmp`;
-      const backup = existsSync(target) ? readFileSync(target) : undefined;
+      const backup = existsSync(target) ? readBoundedFile(target) : undefined;
       const fd = openSync(file, "wx", 0o600);
       staged.push({ file, target, backup });
       try { writeFileSync(fd, entry.content, "utf8"); fsyncSync(fd); } finally { closeSync(fd); }
@@ -152,7 +179,7 @@ export function verifyArtifactSet(manifestPath: string): ArtifactSetVerification
       chunks.push(buffer.subarray(0, count));
     }
     if (!artifactUnchanged(manifestFile.canonical, manifestFile.fd, manifestFile.stat)) throw new Error("manifest changed during verification");
-    try { manifest = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+    try { manifest = parseBoundedJson(Buffer.concat(chunks).toString("utf8"), manifestPath); }
     catch { throw new Error("manifest is not valid JSON"); }
   } catch (error) {
     errors.push(`manifest: ${verificationReadError(error)}`);

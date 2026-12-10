@@ -9,8 +9,9 @@ import {
 } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { readJsonInput } from "./input-budget.js";
 import { writeJsonAtomic } from "./artifacts.js";
-import { evaluateVerification } from "./decision.js";
+import { evaluateVerification, hasUnprovenTestSuccess } from "./decision.js";
 import { validateEvidence, validateReceipt } from "./validation.js";
 import type {
   CheckDigest,
@@ -88,10 +89,19 @@ export function canonicalEvidence(evidence: Evidence): unknown {
   const { generatedAt: _generatedAt, receipt: _receipt, ...rest } = evidence;
   if (evidence.schemaVersion.startsWith("2.")) {
     const locations = evidence.executionRecords?.map((record) => record.cwd).filter(Boolean) ?? [];
-    const portable = (value: string): string => locations.reduce((text, cwd) => text.replaceAll(cwd, "<snapshot>"), value);
+    const reports = evidence.executionRecords?.flatMap((record) => record.testExecution?.reportPath ? [record.testExecution.reportPath] : []) ?? [];
+    const portable = (value: string): string => locations.reduce((text, cwd) => text.replaceAll(cwd, "<snapshot>"), reports.reduce((text, report) => text.replaceAll(report, "<test-report>"), value));
     const stableRecord = (record: NonNullable<Evidence["executionRecords"]>[number]) => {
       const { durationMs: _duration, outputHash: _output, cwd: _cwd, ...stable } = record;
-      return { ...stable, command: stable.command ? portable(stable.command) : null, args: stable.args.map(portable) };
+      const facts = stable.testExecution ? { ...stable.testExecution } : undefined;
+      if (facts) {
+        delete facts.reportHash;
+        if (facts.reportPath) facts.reportPath = "<test-report>";
+        if (facts.reason) facts.reason = portable(facts.reason);
+      }
+      return { ...stable, command: stable.command ? portable(stable.command) : null, args: stable.args.map(portable),
+        ...(stable.reason ? { reason: portable(stable.reason) } : {}),
+        ...(facts ? { testExecution: facts } : {}) };
     };
     const { excludedPaths: _outputs, ...snapshot } = evidence.snapshot ?? {};
     return sortKeys({
@@ -167,17 +177,12 @@ export function parseSigningKey(raw: string | undefined | null): SigningMaterial
     if (!secret) return null;
     return { alg: "hmac-sha256", secret: Buffer.from(secret, "utf8") };
   }
-  if (trimmed.startsWith("ed25519:")) {
-    const body = trimmed.slice("ed25519:".length).trim();
-    if (!body) return null;
-    const der = Buffer.from(body, "base64");
-    return {
-      alg: "ed25519",
-      privateKey: createPrivateKey({ key: der, format: "der", type: "pkcs8" }),
-    };
-  }
-  if (trimmed.includes("BEGIN PRIVATE KEY") || trimmed.includes("BEGIN ED25519")) {
-    return { alg: "ed25519", privateKey: createPrivateKey(trimmed) };
+  if (trimmed.startsWith("ed25519:") || trimmed.includes("BEGIN PRIVATE KEY") || trimmed.includes("BEGIN ED25519")) {
+    const privateKey = trimmed.startsWith("ed25519:")
+      ? createPrivateKey({ key: Buffer.from(trimmed.slice("ed25519:".length).trim(), "base64"), format: "der", type: "pkcs8" })
+      : createPrivateKey(trimmed);
+    if (privateKey.asymmetricKeyType !== "ed25519") throw new Error("Signing requires an Ed25519 private key");
+    return { alg: "ed25519", privateKey };
   }
   return { alg: "hmac-sha256", secret: Buffer.from(trimmed, "utf8") };
 }
@@ -199,41 +204,53 @@ function buffersEqual(a: Buffer, b: Buffer): boolean {
   return timingSafeEqual(a, b);
 }
 
-export function verifySignature(
+type SignatureCheck = { status: "verified" | "mismatch" | "skipped"; signerFingerprint?: string };
+
+function checkSignature(
   contentHash: string,
   signature: ReceiptSignature,
   signingKey?: string | null,
-): "verified" | "mismatch" | "skipped" {
+): SignatureCheck {
   if (signature.alg === "hmac-sha256") {
+    if (signature.publicKey !== undefined) return { status: "mismatch" };
     const material = parseSigningKey(signingKey ?? process.env.PATCHPROVE_SIGNING_KEY);
-    if (!material || material.alg !== "hmac-sha256") return "skipped";
+    if (!material || material.alg !== "hmac-sha256") return { status: "skipped" };
     const expected = createHmac("sha256", material.secret).update(contentHash, "utf8").digest();
     let actual: Buffer;
     try {
       actual = Buffer.from(signature.value, "base64");
     } catch {
-      return "mismatch";
+      return { status: "mismatch" };
     }
-    return buffersEqual(expected, actual) ? "verified" : "mismatch";
+    return { status: buffersEqual(expected, actual) ? "verified" : "mismatch" };
   }
 
-  if (!signature.publicKey) return "skipped";
+  if (signature.alg !== "ed25519" || !signature.publicKey) return { status: "mismatch" };
   try {
     const publicKey = createPublicKey({
       key: Buffer.from(signature.publicKey, "base64"),
       format: "der",
       type: "spki",
     });
+    if (publicKey.asymmetricKeyType !== "ed25519") return { status: "mismatch" };
     const ok = verify(
       null,
       Buffer.from(contentHash, "utf8"),
       publicKey,
       Buffer.from(signature.value, "base64"),
     );
-    return ok ? "verified" : "mismatch";
+    if (!ok) return { status: "mismatch" };
+    const encoded = publicKey.export({ format: "der", type: "spki" });
+    return { status: "verified", signerFingerprint: publicKeyFingerprint(encoded.toString("base64")) };
   } catch {
-    return "mismatch";
+    return { status: "mismatch" };
   }
+}
+
+export function verifySignature(
+  contentHash: string, signature: ReceiptSignature, signingKey?: string | null,
+): SignatureCheck["status"] {
+  return checkSignature(contentHash, signature, signingKey).status;
 }
 
 export function buildReceipt(input: BuildReceiptInput): EvidenceReceipt {
@@ -285,7 +302,7 @@ export function buildReceipt(input: BuildReceiptInput): EvidenceReceipt {
   }
 
   if (input.sign) {
-    const material = parseSigningKey(input.signingKey ?? process.env.PATCHPROVE_SIGNING_KEY);
+    const material = parseSigningKey(input.signingKey === undefined ? process.env.PATCHPROVE_SIGNING_KEY : input.signingKey);
     if (modern && !material) throw new Error("Signing was required but no signing key was provided");
     if (material) {
       receipt.signature = signContentHash(modern ? receipt.payloadHash! : contentHash, material);
@@ -303,7 +320,7 @@ export function readReceiptFile(filePath: string): EvidenceReceipt {
   const resolved = path.resolve(filePath);
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(resolved, "utf8"));
+    raw = readJsonInput(resolved);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     throw new Error(`Cannot read receipt JSON at ${resolved}: ${message}`);
@@ -370,22 +387,28 @@ export function verifyReceipt(
     canonicalize(receipt.verification) === canonicalize(evidence.verification) &&
     canonicalize(receipt.effectivePolicy) === canonicalize(evidence.effectivePolicy)
   );
-  let signature: VerifyReceiptResult["signature"] = "absent";
-  if (receipt.signature) {
-    signature = verifySignature(modern ? receipt.payloadHash ?? "" : receipt.contentHash, receipt.signature, signingKey);
-  }
+  const checked = receipt.signature
+    ? checkSignature(modern ? receipt.payloadHash ?? "" : receipt.contentHash, receipt.signature, signingKey)
+    : undefined;
+  const signature = checked?.status ?? "absent";
   const trustedKeys = policy.trustedKeyFingerprints ?? [];
-  const fingerprint = receipt.signature?.publicKey ? publicKeyFingerprint(receipt.signature.publicKey) : null;
-  const trust: NonNullable<VerifyReceiptResult["trust"]> = trustedKeys.length === 0 ? "unconfigured" : signature === "verified" && fingerprint && trustedKeys.includes(fingerprint) ? "trusted" : "untrusted";
+  const trust: NonNullable<VerifyReceiptResult["trust"]> = trustedKeys.length === 0 ? "unconfigured"
+    : checked?.signerFingerprint && trustedKeys.includes(checked.signerFingerprint) ? "trusted" : "untrusted";
   const signatureRequired = policy.requireSignature || trustedKeys.length > 0;
-  const legacyAllowed = modern || policy.allowLegacy !== false;
+  const legacyScope = modern && hasUnprovenTestSuccess(evidence);
+  const legacyAllowed = modern ? !legacyScope || policy.allowLegacy === true : policy.allowLegacy !== false;
   const ok = protocolMatches && hashMatches && payloadMatches && signature !== "mismatch" && (!signatureRequired || signature === "verified") && trust !== "untrusted" && legacyAllowed;
   const parts = [
     hashMatches ? "hash matches" : `hash mismatch (receipt ${receipt.contentHash}, computed ${computedHash})`,
   ];
   if (!protocolMatches) parts.push("evidence and receipt protocol versions do not match");
-  if (modern) parts.push(payloadMatches ? "authenticated payload matches" : "receipt payload mismatch");
-  else parts.push("legacy evidence-only receipt; metadata is not authenticated");
+  if (modern) {
+    if (!payloadMatches) parts.push("receipt payload mismatch");
+    else parts.push(signature === "verified" ? "authenticated payload matches" : "payload digest matches");
+    if (legacyScope) parts.push("legacy test scope has no observed result facts; completion remains unproven");
+  } else {
+    parts.push("legacy evidence-only receipt; metadata is not authenticated");
+  }
   if (signature === "verified") parts.push(`${receipt.signature?.alg} signature verified`);
   else if (signature === "mismatch") parts.push(`${receipt.signature?.alg} signature mismatch`);
   else if (signature === "skipped") parts.push(`${receipt.signature?.alg} signature not verified (no key)`);
@@ -402,7 +425,7 @@ export function verifyReceipt(
     message: parts.join("; "),
     payloadMatches,
     trust,
-    legacy: !modern,
+    legacy: !modern || legacyScope,
   };
 }
 

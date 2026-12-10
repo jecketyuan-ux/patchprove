@@ -125,14 +125,33 @@ export function resolvePyImport(
   return null;
 }
 
+function resolvePyImportFiles(fromFile: string, specifier: string, existing: ReadonlySet<string>): string[] {
+  const hit = resolvePyImport(fromFile, specifier, existing);
+  if (!hit) return [];
+  const files = [hit];
+  // Importing a.b.c executes each enclosing package initializer, including
+  // parents separated by a namespace package that has no initializer itself.
+  let dir = parentDir(hit);
+  if (hit.endsWith("/__init__.py")) dir = parentDir(dir);
+  const depth = specifier.startsWith(".") ? Infinity : specifier.split(".").length - 1;
+  for (let level = 0; level < depth && dir !== "." && dir !== ""; level++) {
+    const initializer = `${dir}/__init__.py`;
+    if (existing.has(initializer)) files.push(initializer);
+    dir = parentDir(dir);
+  }
+  return uniqueSorted(files);
+}
+
 export const pythonPlugin: LanguagePlugin = {
   id: "python",
+  capabilities: { contractVersion: 1, testedRunners: ["pytest@8.3.5"], granularity: "file", reportFormats: ["pytest-junit"], unknownResult: "incomplete" },
   languages: ["python"],
   extensions: [".py"],
   isTestFile: isPyTestFile,
   testCandidates: pyTestCandidates,
   parseImports: (sourceText) => parsePyImportModules(sourceText),
   resolveImport: resolvePyImport,
+  resolveImportFiles: resolvePyImportFiles,
   testCommand(_cwd: string, mappedTests: string[], tools: DetectedTools): PluginTestCommand | null {
     const tests = mappedTests.filter((t) => extname(t) === ".py");
     if (tests.length === 0 || !tools.pytestBin) return null;

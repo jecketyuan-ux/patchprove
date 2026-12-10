@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -24,19 +24,21 @@ describe.skipIf(process.platform === "win32")("patch collection drift", () => {
     git(["add", "."]);
     git(["commit", "-m", "base"]);
     writeFileSync(path.join(cwd, "README.md"), "documentation changed\n");
-    const marker = path.join(tools, "mutated");
+    symlinkSync(realGit, path.join(tools, "original-git"));
     const changedBytes = `export const token = "ghp_${"A".repeat(36)}";\n`;
     // The patch tree is already captured when name-status is requested. Change
     // a different tracked source before collection's own identity is captured.
+    writeFileSync(path.join(tools, "updated"), changedBytes);
     writeFileSync(path.join(tools, "git"), [
-      `#!${process.execPath}`,
-      'const fs = require("node:fs"), { spawnSync } = require("node:child_process");',
-      `if (process.argv.includes("--name-status") && !fs.existsSync(${JSON.stringify(marker)})) {`,
-      `  fs.writeFileSync(${JSON.stringify(path.join(cwd, "env.ts"))}, ${JSON.stringify(changedBytes)});`,
-      `  fs.writeFileSync(${JSON.stringify(marker)}, "yes");`,
-      "}",
-      `const result = spawnSync(${JSON.stringify(realGit)}, process.argv.slice(2), { stdio: "inherit" });`,
-      "process.exit(result.status ?? 2);",
+      "#!/bin/sh",
+      'helpers=${0%/*}',
+      'for arg do',
+      '  if [ "$arg" = --name-status ] && [ ! -f "$helpers/mutated" ]; then',
+      '    cp "$helpers/updated" env.ts || exit 2',
+      '    : > "$helpers/mutated"',
+      '  fi',
+      'done',
+      'exec "$helpers/original-git" "$@"',
       "",
     ].join("\n"), { mode: 0o755 });
     const previous = process.env.PATH;

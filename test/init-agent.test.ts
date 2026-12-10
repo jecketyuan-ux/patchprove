@@ -35,6 +35,18 @@ describe("mergeClaudeSettings", () => {
     expect(JSON.stringify(second.next)).toBe(JSON.stringify(first));
   });
 
+  it("preserves sibling commands, matcher and hook metadata on repeated forced updates", () => {
+    const sibling = { type: "command", command: "node /opt/team/cli.js hook stop" };
+    const group = { matcher: "team", hooks: [
+      sibling, { type: "command", command: "patchprove hook stop", timeout: 45 },
+    ] };
+    const updated = mergeClaudeSettings({ hooks: { Stop: [group] } }, "node /opt/cli.js", true);
+    expect(updated.next.hooks).toMatchObject({ Stop: [{ matcher: "team", hooks: [
+      sibling, { type: "command", command: "node /opt/cli.js hook stop --adapter claude-code --fail-on high", timeout: 45 },
+    ] }] });
+    expect(mergeClaudeSettings(updated.next, "node /opt/cli.js", true)).toEqual({ changed: false, next: updated.next });
+  });
+
   it("preserves other hooks and --force replaces the patchprove command", () => {
     const existing = {
       hooks: {
