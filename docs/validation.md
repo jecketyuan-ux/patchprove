@@ -2,7 +2,7 @@
 title: Validation and delivery
 ---
 
-**Current candidate:** see the [R01–R10 stabilization record](upgrades/2.0-stabilization.md) and [candidate-bound live acceptance](host-acceptance.md). The reports and counts below describe earlier implementation runs and are retained as history. They do not validate changed candidate code. Windows installed Gradle and the unrun live-host/publisher matrix currently block stable release.
+**Current candidate:** see the [R01–R10 stabilization record](upgrades/2.0-stabilization.md) and [candidate-bound live acceptance](host-acceptance.md). The reports and counts below describe earlier implementation runs and are retained as history. They do not validate changed candidate code. Windows native and installed Gradle passed at `1b94698`. Stable release still requires a complete candidate-bound live-host and publisher ledger. [Windows runtime job](https://github.com/jecketyuan-ux/patchprove/actions/runs/48504070496/job/149005346221)
 
 
 The repository separates unit checks, real runtime execution, installed-package checks, and measured selection experiments. CI configuration is an intended gate; a checked-in workflow is not evidence that a remote runner has already passed.

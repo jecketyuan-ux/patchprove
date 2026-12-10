@@ -5,14 +5,14 @@
   "runtimeDigest": null,
   "record": null,
   "pullRequest": "https://github.com/jecketyuan-ux/patchprove/pull/18",
-  "releaseStatus": "blocked: R01\u2013R10 stabilization; Windows production failed and complete live host/publisher acceptance is not-run",
+  "releaseStatus": "blocked: complete candidate-bound live host and publisher acceptance is pending",
   "historicalRecords": [
     "fbaa4cb/candidate.json",
     "21a1d15/candidate.json"
   ],
   "ciPolicy": "Use current PR head checks, not an earlier green run.",
   "supportConditions": {
-    "windowsJava": "Gradle 9.8.2/JDK21 with job-wide UTF-8 also failed the original Chinese/space-path native success, assertion-failure, zero and multi-module cases in CI run 39935723323 (head ea162cc39904042d251bee525d6b9a8acdf880e2). Class loading failed before assertions; installed production was not reached. No passing Windows combination is established.",
+    "windowsJava": "Gradle 9.8.2/JDK 21 passed the original Chinese/space-path native and installed production cases at 1b9469898774a40ef058c6d94a29c35f5bed3598. Earlier Windows observations remain candidate-specific. https://github.com/jecketyuan-ux/patchprove/actions/runs/48504070496/job/149005346221",
     "otherJavaPlatforms": "Linux/macOS use JDK17.",
     "fixtureDelivery": "Historical signed evidence fixture is tracked through a precise ignore exception and passed three compatibility tests in a clean export."
   },

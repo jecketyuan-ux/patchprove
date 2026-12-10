@@ -2,14 +2,7 @@
 title: Execution facts and strict completion
 ---
 
-Windows Gradle 8.12.1 installed acceptance remains **failed**. JDK17 and the
-JDK21 attempt with explicit `JAVA_TOOL_OPTIONS=-Dfile.encoding=UTF-8` both failed
-to load test classes on the retained non-ASCII/space paths. Linux/macOS exercise
-JDK17. Changing the declared encoding or JDK is not a demonstrated fix. An
-infrastructure failure remains failed/unknown, never an attributed failing
-assertion. Current-head CI results, rather than a configured matrix alone,
-establish which candidate has passed these conditions. See the
-[release gates](upgrades/2.0-stabilization.md).
+Windows CI at commit `1b94698` passed the native and installed-package test chains with Gradle 9.8.2 and JDK 21 on paths containing Chinese characters and spaces. The negative control requires a JUnit assertion failure. Earlier Gradle 8.12.1 runs on JDK 17 and 21 failed during class loading. Linux and macOS exercise JDK 17. Each release candidate must repeat these checks. [Windows runtime job](https://github.com/jecketyuan-ux/patchprove/actions/runs/48504070496/job/149005346221) · [Release gates](upgrades/2.0-stabilization.md)
 
 An argument passed to a runner is a request, not evidence that a test ran. New producer records include `testExecution`: requested, collected, executed, skipped and unknown scopes; separate case counts; parser/format identity; report status and digest. `ExecutionRecord.scope` contains observed execution scopes. Required unknown or skipped work keeps strict verification incomplete, even when the process exits zero. A report with failed cases establishes failure.
 
