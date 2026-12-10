@@ -139,9 +139,12 @@ it("batches historical blobs by identity, respects input budgets and preserves b
 });
 
 
-it.skipIf(process.platform === "win32")("refuses undecodable POSIX name bytes before producing aliased evidence", async () => {
+it("refuses undecodable Git index path bytes before producing aliased evidence", async () => {
   const root = repo({ "plain.js": "ok" });
-  writeFileSync(Buffer.concat([Buffer.from(root + "/ambiguous"), Buffer.from([0xff])]), "data");
+  // APFS rejects these bytes on disk, but commits and index entries can still contain them.
+  const blob = git(root, "rev-parse", "HEAD:plain.js");
+  const entry = Buffer.concat([Buffer.from(`100644 ${blob}\tambiguous`), Buffer.from([0xff, 0])]);
+  execFileSync("git", ["update-index", "-z", "--index-info"], { cwd: root, input: entry, stdio: ["pipe", "pipe", "pipe"] });
   await expect(collectGitSnapshot(root, {})).rejects.toThrow(/non-UTF-8 path/);
 });
 

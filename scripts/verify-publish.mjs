@@ -20,9 +20,13 @@ const prNumber = Number(process.env.PATCHPROVE_PR_NUMBER ?? association?.number)
 assert(Number.isSafeInteger(prNumber) && prNumber > 0 && (!association || association.number === prNumber), "Workflow has no matching PR");
 const expectedBase = process.env.PATCHPROVE_PR_BASE ?? association?.base?.sha;
 assert(isCommit(expectedBase) && isCommit(event.workflow_run.head_sha), "Workflow requires exact base and head commits");
+// The upgrade PR's full provenance graph produces a 19 MB evidence pack.
+const evidenceByteLimit = 24 * 1024 * 1024;
+const otherMemberByteLimit = 16 * 1024 * 1024;
+const memberByteLimit = name => name === "evidence.json" ? evidenceByteLimit : otherMemberByteLimit;
 for (const file of ["evidence.json", "evidence.receipt.json", "evidence.json.manifest.json"]) {
   const stat = statSync(path.join(dir, file));
-  assert(stat.isFile() && stat.size < 16 * 1024 * 1024, "Artifact file is absent or exceeds the allowed size");
+  assert(stat.isFile() && stat.size <= memberByteLimit(file), "Artifact file is absent or exceeds the allowed size");
 }
 const manifestPath = path.join(dir, "evidence.json.manifest.json");
 const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -34,7 +38,7 @@ assert(Array.isArray(manifest.artifacts) && manifest.artifacts.length <= 1024 &&
 let totalBytes = 0;
 for (const item of manifest.artifacts) {
   const stat = lstatSync(path.join(dir, item.path));
-  assert(stat.isFile() && !stat.isSymbolicLink() && stat.size <= 16 * 1024 * 1024, "Publisher artifact must be a bounded regular file");
+  assert(stat.isFile() && !stat.isSymbolicLink() && stat.size <= memberByteLimit(item.path), "Publisher artifact must be a bounded regular file");
   totalBytes += stat.size;
 }
 assert(totalBytes <= 64 * 1024 * 1024, "Publisher artifact set exceeds the trusted total-byte budget");
@@ -43,7 +47,7 @@ const committed = verifyArtifactSet(manifestPath);
 assert(committed.ok, committed.errors.join("; "));
 // Trusted ceilings match the explicit self-review workflow; never accept a
 // resource allowance declared by the downloaded artifact itself.
-const [evidence, receipt] = withInputBudget({ limits: { maxJsonBytes: 16 * 1024 * 1024, maxJsonNodes: 2_000_000 } }, () => [
+const [evidence, receipt] = withInputBudget({ limits: { maxJsonBytes: evidenceByteLimit, maxJsonNodes: 2_000_000 } }, () => [
   readEvidenceFile(path.join(dir, "evidence.json")), readReceiptFile(path.join(dir, "evidence.receipt.json")),
 ]);
 const verification = verifyReceipt(evidence, receipt, undefined, { allowLegacy: false });
