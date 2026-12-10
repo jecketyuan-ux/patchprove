@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createDeflate, createInflate } from "node:zlib";
 import { accountInput, assertInputActive, inputLimits, InputBudgetError } from "./input-budget.js";
-import { runCommand } from "./exec.js";
+import { runCommand, waitForAllOperations } from "./exec.js";
 import type { SnapshotIdentity } from "./types.js";
 import { canonicalPath, canonicalPathParent } from "./paths.js";
 
@@ -266,7 +266,7 @@ export async function captureWorktreeTree(root: string, options: SnapshotOptions
       GIT_OBJECT_DIRECTORY: objectDirectory,
       GIT_ALTERNATE_OBJECT_DIRECTORIES: [path.resolve(root, objectPath.replace(/\r?\n$/, "")), process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean).join(path.delimiter),
     };
-    const [indexData, untrackedOutput, versioned, config] = await Promise.all([
+    const [indexData, untrackedOutput, versioned, config] = await waitForAllOperations([
       checkedGit(root, ["ls-files", "-t", "--stage", "-z"]),
       checkedGit(root, ["ls-files", "--others", "--exclude-standard", "-z"]),
       currentHead(root).then(commit => commit ? listTreeBlobs(root, commit) : []),

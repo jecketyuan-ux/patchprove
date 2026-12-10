@@ -25,6 +25,17 @@ export interface CommandResult {
 const DEFAULT_OUTPUT_BYTES = 1024 * 1024;
 const TERMINATION_GRACE_MS = 100;
 
+/** Keep the shared workspace alive until every operation has finished, even after a failure. */
+export async function waitForAllOperations<T extends readonly unknown[]>(operations: readonly [...T], controller?: AbortController) {
+  try {
+    return await Promise.all(operations);
+  } catch (error) {
+    controller?.abort();
+    await Promise.allSettled(operations);
+    throw error;
+  }
+}
+
 /** Repository tools do not need the caller's signing or authentication material. */
 export function childEnvironment(overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, ...overrides, FORCE_COLOR: "0" };

@@ -1,3 +1,4 @@
+import { waitForAllOperations } from "./exec.js";
 import { normalizeGitPath } from "./paths.js";
 import {
   bindSnapshotHash,
@@ -93,7 +94,7 @@ export async function collectGitSnapshot(cwd: string, opts: SnapshotOptions): Pr
     const from = refs.mode === "range" ? refs.mergeBase! : refs.currentHead ?? worktree!.emptyTree;
     const to = refs.mode === "range" ? refs.head! : worktree!.tree;
     const env = worktree?.env;
-    const [names, numstat, indexed] = await Promise.all([
+    const [names, numstat, indexed] = await waitForAllOperations([
       checkedGit(root, ["diff", ...snapshotDiffArgs, "--name-status", "-z", from, to, "--", ...pathspecs], { env }),
       checkedGit(root, ["diff", ...snapshotDiffArgs, "--numstat", "-z", from, to, "--", ...pathspecs], { env }),
       checkedGit(root, ["ls-files", "--cached", "-z"]),

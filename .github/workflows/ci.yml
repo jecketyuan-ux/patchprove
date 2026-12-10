@@ -227,6 +227,7 @@ jobs:
 
   evidence:
     name: Read-only PR evidence
+    timeout-minutes: 15
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -252,6 +253,7 @@ jobs:
           mkdir -p artifacts
           set +e
           node dist/cli.js run --base "$PR_BASE" --head "$PR_HEAD" \
+            --timeout-ms 600000 \
             --max-json-nodes 2000000 --max-json-bytes 25165824 \
             --ignore 'docs/validation/release/**' \
             --out artifacts/evidence.json --receipt artifacts/evidence.receipt.json \

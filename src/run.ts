@@ -10,6 +10,7 @@ import { resolveConfig } from "./config.js";
 import { loadCoverageMap } from "./coverage.js";
 import { evaluateVerification } from "./decision.js";
 import { detectTools } from "./detect.js";
+import { waitForAllOperations } from "./exec.js";
 import { accountInput, assertInputActive, inputLimits, readBoundedFile, readJsonInput, resolveInputLimits, stringifyBoundedJson, withInputBudget } from "./input-budget.js";
 import { configuredToolUnits, testExecutionUnits, type TestUnit, type ToolUnit } from "./execution-units.js";
 import { buildEvidence, buildImpact, collectGaps, failedCheckFindings, filterIgnored, pathFindings } from "./evidence.js";
@@ -448,11 +449,11 @@ export async function analyzeInCurrentProcess(options: RunOptions, temporaryRoot
       if (scope.length) plan.push({ id: `plan:secrets:project:${project.path}`, checkId: "secrets", scope, required: true, reason: "Project requires scanning selected added lines", policy: { ...project.gates.secrets!, project: project.path } });
     }
     const limits = { timeoutMs: timeout, maxOutputBytes: options.maxOutputBytes ?? 1024 * 1024, signal: controller.signal };
-    const [typecheck, lint, tests, secretScan] = await Promise.all([
+    const [typecheck, lint, tests, secretScan] = await waitForAllOperations([
       runTypecheck(root, tools, config.gates.typecheck, limits, toolUnits.filter((unit) => unit.checkId === "typecheck")), runLint(root, tools, config.gates.lint, limits, toolUnits.filter((unit) => unit.checkId === "lint")),
       runAffectedTests(root, tools, selected, config.gates.tests, plugins, context, limits, testUnits),
       runSecretScan(root, tools, secretFiles, gitSnapshot.range, config.gates.secrets || secretProjects.length > 0, limits),
-    ]);
+    ], controller);
     for (const project of projectContexts.filter((project) => project.gates.secrets?.mode === "not-applicable")) {
       const id = `secrets:project:${project.path}:not-applicable`, reason = `Not applicable: ${project.gates.secrets!.reason}`;
       const record: ExecutionRecord = { id, checkId: "secrets", scope: [project.path], cwd: project.cwd, status: "not-applicable", required: false, reason, command: null, args: [], exitCode: null, durationMs: 0 };

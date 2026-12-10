@@ -1,9 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setImmediate, setTimeout } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import * as execution from "../src/exec.js";
+import * as gates from "../src/gates.js";
 import { collectGitSnapshot } from "../src/git.js";
 import { matchGlob } from "../src/glob.js";
 import { withInputBudget } from "../src/input-budget.js";
@@ -33,9 +36,9 @@ function repo(files: Record<string, string>) {
 function analyze(root: string, extra = {}) {
   return analyzeInCurrentProcess({ cwd: root, out: "evidence.json", receipt: false, json: true, format: "json", ...extra });
 }
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 it("pins symbolic input refs in the caller's checkout for detached execution", async () => {
@@ -141,11 +144,58 @@ it("batches historical blobs by identity, respects input budgets and preserves b
 
 it("refuses undecodable Git index path bytes before producing aliased evidence", async () => {
   const root = repo({ "plain.js": "ok" });
-  // APFS rejects these bytes on disk, but commits and index entries can still contain them.
+  // Git stores arbitrary path bytes in the index without checking out a platform-specific filename.
   const blob = git(root, "rev-parse", "HEAD:plain.js");
   const entry = Buffer.concat([Buffer.from(`100644 ${blob}\tambiguous`), Buffer.from([0xff, 0])]);
   execFileSync("git", ["update-index", "-z", "--index-info"], { cwd: root, input: entry, stdio: ["pipe", "pipe", "pipe"] });
   await expect(collectGitSnapshot(root, {})).rejects.toThrow(/non-UTF-8 path/);
+  expect((await readdir(root)).sort()).toEqual([".git", "plain.js"]);
+});
+
+it.each([
+  ["--stage", "--others"],
+  ["--name-status", "--numstat"],
+])("waits for the sibling Git read when %s fails", async (failedArg, siblingArg) => {
+  const root = repo({ "plain.js": "ok" });
+  const failure = new Error("injected Git read failure");
+  const original = execution.runCommand;
+  let sibling: Promise<execution.CommandResult> | undefined;
+  let siblingExit: number | undefined;
+  vi.spyOn(execution, "runCommand").mockImplementation((command, args, options) => {
+    if (args.includes(failedArg)) return Promise.reject(failure);
+    if (args.includes(siblingArg)) {
+      sibling = (async () => {
+        await setTimeout(150);
+        const result = await original(command, args, options);
+        siblingExit = result.exitCode;
+        return result;
+      })();
+      return sibling;
+    }
+    return original(command, args, options);
+  });
+  try {
+    await expect(collectGitSnapshot(root, {})).rejects.toBe(failure);
+    expect(siblingExit).toBe(0);
+  } finally { await sibling; }
+});
+
+it("cancels sibling gates and waits for them before removing the execution worktree", async () => {
+  const root = repo({ "plain.js": "ok" });
+  const failure = new Error("injected gate failure");
+  vi.spyOn(gates, "runTypecheck").mockRejectedValue(failure);
+  let worktreeAtExit: string | undefined;
+  vi.spyOn(gates, "runLint").mockImplementation(async (cwd, _tools, _enabled, limits) => {
+    const signal = limits!.signal!;
+    await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    await setImmediate();
+    if (existsSync(cwd)) worktreeAtExit = cwd;
+    throw new Error("sibling stopped after cancellation");
+  });
+  await expect(analyze(root, { base: "HEAD", head: "HEAD" })).rejects.toBe(failure);
+  expect(worktreeAtExit).toBeTruthy();
+  expect(worktreeAtExit).not.toBe(root);
+  expect(existsSync(worktreeAtExit!)).toBe(false);
 });
 
 it("retires a registered worktree even if Git reports a late add failure", async () => {
