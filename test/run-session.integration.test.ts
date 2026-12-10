@@ -182,6 +182,8 @@ describe("analysis run sessions", () => {
     execFileSync("git", ["add", ".patchprove"], { cwd: root, stdio: "pipe" });
     execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "looping plugin"], { cwd: root, stdio: "pipe" });
     const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+    const registeredWorktrees = () => execFileSync("git", ["worktree", "list", "--porcelain", "-z"], { cwd: root });
+    const initialWorktrees = registeredWorktrees();
     const budget = process.platform === "win32" ? 8000 : 2000;
     const previous = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
     const holder = mkdtempSync(path.join(tmpdir(), "patchprove-session-temp-alias-"));
@@ -200,9 +202,7 @@ describe("analysis run sessions", () => {
         if (value === undefined) delete process.env[name]; else process.env[name] = value;
       }
     }
-    const worktrees = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8" });
-    expect(worktrees.match(/^worktree /gm)).toHaveLength(1);
-    expect(worktrees).not.toContain("patchprove-analysis-");
+    expect(registeredWorktrees()).toEqual(initialWorktrees);
   }, 20_000);
 
   it("applies the file-count budget while checking a reusable dependency directory", async () => {
