@@ -1,8 +1,7 @@
 import path from "node:path";
 import { evaluateVerification } from "./decision.js";
-import { type ProvePatchInput, type ProvePatchResult, runOptionsFromInput } from "./mcp-tools.js";
-import { analyze, produceArtifacts, shouldFailRun, validateArtifactOptions } from "./run.js";
-import { formatShortSummary } from "./report.js";
+import { type ProvePatchInput, type ProvePatchResult, provePatch } from "./mcp-tools.js";
+import { validateArtifactOptions } from "./run.js";
 
 export type HookAdapter = "claude-code" | "cursor";
 export type HookEvent = "stop" | "post" | "session" | "subagent-stop";
@@ -142,15 +141,7 @@ export async function executeHook(options: HookOptions): Promise<number> {
       cwd: options.cwdExplicit ? options.cwd : context.cwd ?? options.cwd,
       timeoutMs: Math.max(1, Math.floor(remaining - Math.min(500, remaining / 4))),
     };
-    // Every entry uses the same fresh-process lifecycle and cancellation rules.
-    const evidence = await analyze({ ...runOptionsFromInput(effective), sign: false });
-    const failOn = evidence.effectivePolicy?.failOn ?? undefined;
-    const failOnMet = shouldFailRun(evidence);
-    const proved: ProvePatchResult = { evidence, failOn, failOnMet,
-      summary: formatShortSummary(evidence, { failOn, failOnMet }) };
-    if (options.sign === true || options.out !== undefined || options.sarif !== undefined || options.receipt === true || typeof options.receipt === "string") {
-      proved.evidence = produceArtifacts(proved.evidence, runOptionsFromInput(effective));
-    }
+    const proved = await provePatch(effective);
     process.stdout.write(`${JSON.stringify(buildHookResponse(proved, options.adapter, options.event).payload)}\n`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

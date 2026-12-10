@@ -20,7 +20,7 @@ export function canonicalPath(file: string): string {
 }
 
 export function toPosix(p: string): string {
-  return p.replaceAll("\\", "/");
+  return p.split(path.sep).join("/");
 }
 
 export function normalizeRel(p: string): string {

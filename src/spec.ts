@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { readBoundedFile } from "./input-budget.js";
+import { Ajv, type ValidateFunction } from "ajv";
 import { parse as parseYaml } from "yaml";
 import { isOpenGap } from "./accept.js";
 import { matchAnyGlob } from "./glob.js";
@@ -61,10 +62,24 @@ function parseGlobClauses(value: unknown, source: string): GlobClause[] {
   return out;
 }
 
+let contractValidator: ValidateFunction | undefined;
+function validateContractShape(raw: unknown, source: string): void {
+  contractValidator ??= new Ajv({ strict: false }).compile(
+    JSON.parse(readFileSync(new URL("../schema/spec.schema.json", import.meta.url), "utf8")),
+  );
+  if (!contractValidator(raw)) {
+    const errors = contractValidator.errors!;
+    const error = errors.find(issue => issue.keyword === "additionalProperties") ?? errors[0]!;
+    const field = error.keyword === "additionalProperties" ? `/${String(error.params.additionalProperty)}` : "";
+    throw new Error(`${source}: ${error.instancePath}${field} ${error.message}`);
+  }
+}
+
 export function parseContractObject(raw: unknown, source: string): Omit<PatchproveContract, "sourcePath" | "format"> {
   const rec = asRecord(raw);
   if (!rec) throw new Error(`${source}: contract root must be a mapping`);
 
+  validateContractShape(raw, source);
   const requiredGates = parseStringList(rec.requiredGates, `${source}: requiredGates`) as CheckId[];
   for (const id of requiredGates) {
     if (!CHECK_IDS.includes(id)) {

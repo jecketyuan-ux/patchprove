@@ -1,4 +1,6 @@
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { typescriptSolutionProjects, type TypeScriptProjectCheck } from "./typescript-solution.js";
 import { executionUnitId } from "./execution-identity.js";
 import { builtinPlugins, type LanguagePlugin } from "./plugins/index.js";
 import { findCrateRoot } from "./plugins/rust.js";
@@ -19,9 +21,10 @@ export interface ToolUnit extends ExecutionUnitBase {
   args: string[];
   reason: string;
   toolVersion?: string;
+  solution?: TypeScriptProjectCheck;
 }
 
-export function configuredToolUnits(cwd: string, checkId: "typecheck" | "lint", tools: DetectedTools, enabled = true, project?: { path: string; policy: ProjectGatePolicy }): ToolUnit[] {
+export function configuredToolUnits(cwd: string, checkId: "typecheck" | "lint", tools: DetectedTools, enabled = true, project?: { path: string; policy: ProjectGatePolicy; repositoryRoot?: string }, changedTypeScriptFiles: string[] = []): ToolUnit[] {
   const policy = project?.policy;
   const identity = (executor: string) => executionUnitId({ checkId, project: project?.path, executor, granularity: "repository" });
   const scope = [project?.path ?? "."];
@@ -38,8 +41,26 @@ export function configuredToolUnits(cwd: string, checkId: "typecheck" | "lint", 
     { name: "eslint", configured: tools.eslint, command: tools.eslintBin, args: ["."] },
     { name: "ruff", configured: tools.ruff, command: tools.ruffBin, args: ["check", "."] },
   ];
-  const units = templates.filter((item) => item.configured || item.command).map((item) => ({ ...base, id: identity(item.name), name: item.name,
+  const units: ToolUnit[] = templates.filter((item) => item.configured || item.command).map((item) => ({ ...base, id: identity(item.name), name: item.name,
     command: item.command, args: item.args, required: true, reason: item.command ? `${item.name} is configured` : `${item.name} configured but binary not found`, toolVersion: tools.versions?.[item.name] }));
+  const tsc = units.find(unit => unit.name === "tsc" && unit.command);
+  if (tsc?.command) {
+    const owner = project?.path ?? ".";
+    const { configs, unavailable } = typescriptSolutionProjects(cwd, owner, project?.repositoryRoot, changedTypeScriptFiles.length > 0);
+    if (configs.length) {
+      tsc.scope = [...configs.map(config => path.posix.join(owner, config)), ...changedTypeScriptFiles];
+      tsc.reason = unavailable ?? "Check the TypeScript project configs and changed source files";
+      tsc.solution = { project: owner, configs, changed: changedTypeScriptFiles, version: tsc.toolVersion };
+      if (unavailable) {
+        tsc.command = null;
+        tsc.args = [];
+      } else {
+        const worker = fileURLToPath(new URL("../dist/typescript-project-check.js", import.meta.url));
+        tsc.args = [worker, tsc.command];
+        tsc.command = process.execPath;
+      }
+    }
+  }
   return units.length ? units : [{ ...base, id: identity("unconfigured"), name: checkId, command: null, args: [], required: policy?.mode === "required",
     reason: policy?.mode === "required" ? `Required ${checkId} has no configured executor` : `No ${checkId === "lint" ? "linter" : "typechecker"} configured` }];
 }

@@ -176,6 +176,55 @@ jobs:
       - run: ./bin/patchprove --version
       - run: ./bin/patchprove run --help
 
+  consumer-action:
+    name: Composite Action / independent consumer
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: tool
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Create consumer Git history
+        run: |
+          git init --quiet consumer
+          cd consumer
+          git config user.name fixture
+          git config user.email fixture@example.invalid
+          echo "First revision" > README.md
+          git add README.md
+          git commit --quiet -m base
+          echo "Revised documentation" > README.md
+          git commit --quiet -am update
+      - name: Analyze the consumer with the composite Action
+        id: proof
+        uses: ./tool/action
+        with:
+          cwd: consumer
+          base: HEAD~1
+          head: HEAD
+          comment: false
+          upload-artifacts: false
+      - name: Check the effective runtime and emitted range
+        working-directory: consumer
+        env:
+          STATUS: ${{ steps.proof.outputs.status }}
+        run: |
+          node --input-type=commonjs <<'JS'
+          const assert = require('node:assert/strict');
+          const { execFileSync } = require('node:child_process');
+          const evidence = require('./evidence.json');
+          const commit = ref => execFileSync('git', ['rev-parse', ref], { encoding: 'utf8' }).trim();
+          assert.equal(process.versions.node.split('.')[0], '22');
+          assert.equal(process.env.STATUS, '0');
+          assert.equal(evidence.verification.status, 'passed');
+          assert.deepEqual(evidence.impact.changedFiles.map(file => file.path), ['README.md']);
+          assert.equal(evidence.range.base, commit('HEAD~1'));
+          assert.equal(evidence.range.head, commit('HEAD'));
+          JS
+
   evidence:
     name: Read-only PR evidence
     if: github.event_name == 'pull_request'
@@ -216,7 +265,7 @@ jobs:
           node dist/cli.js reports verify artifacts/evidence.json --max-json-nodes 2000000 --max-json-bytes 16777216
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: patchprove-pr-evidence
+          name: patchprove-pr-evidence-${{ github.run_attempt }}
           path: |
             artifacts/evidence.json
             artifacts/evidence.receipt.json

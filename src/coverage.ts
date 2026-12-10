@@ -232,8 +232,9 @@ export function mapTestsFromCoverage(
       ? [...coverage.tests]
       : [...existing].filter((p) => isTestFile(p, plugins, ctx));
 
-  const fromCoverage = coverage.sources.has(source) ? pool.filter(
-    (test) => existing.has(normalizeRel(test)) && isTestFile(test, plugins, ctx) && basenameMatches(test, key),
+  const sourcePlugin = pluginForPath(source, plugins);
+  const fromCoverage = sourcePlugin && coverage.sources.has(source) ? pool.filter(
+    (test) => existing.has(normalizeRel(test)) && pluginForPath(test, plugins) === sourcePlugin && isTestFile(test, plugins, ctx) && basenameMatches(test, key),
   ) : [];
 
   return uniqueSorted([...explicitTests, ...fromNaming, ...fromCoverage]);

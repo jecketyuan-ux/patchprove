@@ -11,7 +11,7 @@ export const WINDOWS_SCENARIOS = ["native-matrix", "installed-success", "install
 export const CI_JOBS = [
   ...["ubuntu-latest", "macos-latest", "windows-latest"].flatMap((os) => [22, 24].map((node) => `${os} / Node ${node}`)),
   ...["ubuntu-latest", "macos-latest", "windows-latest"].map((os) => `Real runtime fixtures / ${os}`),
-  "Resource budgets and pinned upstream contracts", "Go thin launcher", "Read-only PR evidence",
+  "Resource budgets and pinned upstream contracts", "Go thin launcher", "Composite Action / independent consumer", "Read-only PR evidence",
 ];
 const SHA256 = /^[a-f0-9]{64}$/;
 const COMMIT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;

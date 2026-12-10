@@ -130,6 +130,14 @@ describe("portable baseline identity", () => {
     expect(compatibility(pack(clone(source)), pack(source))).toMatchObject({ compatible: false, reasons: expect.arrayContaining(["Repository roots differ"]) });
   });
 
+  it("rejects an unrelated history in a reused working directory without a configured identity", () => {
+    const root = repository();
+    const prior = pack(root);
+    git(root, "checkout", "--orphan", "independent");
+    git(root, "commit", "-qm", "new independent root");
+    expect(compatibility(pack(root), prior)).toMatchObject({ compatible: false, reasons: expect.arrayContaining([expect.stringMatching(/ancestor/)]) });
+  });
+
   it("rejects absent or malformed commit provenance without invoking Git revision expressions", () => {
     const source = repository();
     const current = pack(clone(source), "org/project");

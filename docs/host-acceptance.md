@@ -40,7 +40,7 @@ Required IDs are emitted by the template: `host:claude-code:*`, `host:cursor:*`,
 
 GitHub records include repository/headRepository, real run URL/attempt, original and preserved exits, actual resulting comment URL when publication is expected, and explicit absence of stale/unverified publication for rejection cases. Windows records retain non-ASCII and space paths, actual JVM/Gradle, executed/failed assertions and infrastructure errors. The native group requires all thirty declared fixture scenarios with no skipped/failed cases.
 
-The top-level CI record identifies the exact successful current-head run/attempt and all twelve required successful jobs, with a raw log reference. Run:
+The top-level CI record identifies the exact successful current-head run/attempt and all thirteen required successful jobs, with a raw log reference. Run:
 
 ```sh
 node scripts/check-acceptance.mjs --ledger /tmp/acceptance.json --tarball /tmp/patchprove-2.0.0.tgz

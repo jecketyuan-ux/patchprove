@@ -19,8 +19,8 @@ export function evaluateHistoricalVerification(evidence: Evidence): Verification
 }
 
 /** Validate an earlier report-aware producer's stored decision without changing its signed payload. */
-export function evaluateStoredVerification(evidence: Evidence): VerificationDecision {
-  return evaluate(evidence, undefined, evidence.effectivePolicy?.strict ?? true, "stored");
+export function evaluateStoredVerification(evidence: Evidence, modernProvenance = false): VerificationDecision {
+  return evaluate(evidence, undefined, evidence.effectivePolicy?.strict ?? true, modernProvenance ? "current" : "stored", true);
 }
 
 function successfulTestWithoutReport(record: ExecutionRecord): boolean {
@@ -36,7 +36,7 @@ export function hasUnprovenTestSuccess(evidence: Evidence): boolean {
       (item.scope.length === 0 || item.scope.some((scope) => record.scope.includes(scope)))))));
 }
 
-function evaluate(evidence: Evidence, config: ResolvedConfig | undefined, strict: boolean, mode: "current" | "stored" | "historical"): VerificationDecision {
+function evaluate(evidence: Evidence, config: ResolvedConfig | undefined, strict: boolean, mode: "current" | "stored" | "historical", storedDecision = false): VerificationDecision {
   const requireReports = mode !== "historical";
   const reasons: VerificationDecision["reasons"] = [];
   let failed = false;
@@ -114,6 +114,10 @@ function evaluate(evidence: Evidence, config: ResolvedConfig | undefined, strict
     add("risk-threshold", `Residual risk ${evidence.summary.risk} meets failOn ${failOn}`);
   }
   const failOnNewGaps = config?.failOnNewGaps ?? evidence.effectivePolicy?.failOnNewGaps ?? evidence.baselineComparison?.failOnNewGaps;
+  if (mode === "current" && !storedDecision && failOnNewGaps && !evidence.baselineComparison) {
+    failed = true;
+    add("baseline-required", "The configured new-gap threshold requires a baseline comparison");
+  }
   if (newGapsMeetFailOn(evidence.baselineComparison, failOnNewGaps)) {
     failed = true;
     add("new-gap-threshold", `New open gaps meet failOnNewGaps ${failOnNewGaps}`);

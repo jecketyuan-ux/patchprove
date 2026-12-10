@@ -1,5 +1,6 @@
 import { normalizeGitPath } from "./paths.js";
 import {
+  bindSnapshotHash,
   captureSnapshotIdentity,
   captureWorktreeTree,
   checkedGit,
@@ -110,7 +111,7 @@ export async function collectGitSnapshot(cwd: string, opts: SnapshotOptions): Pr
     }
     const trackedFiles = worktree ? worktree.files : (await listVersionedFiles(root, refs.head!)).filter((file) => !isSnapshotPathExcluded(file, excluded));
     const identity = await captureSnapshotIdentity(root, opts);
-    if (worktree && identity.tree !== worktree.tree) {
+    if (worktree && (identity.tree !== worktree.tree || identity.contentHash !== bindSnapshotHash(refs, worktree.contentHash))) {
       identity.consistent = false;
       identity.reason = "Working-tree contents changed while collecting the patch";
     }

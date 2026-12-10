@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCommand, whichSync } from "../dist/exec.js";
+import { runGradleTests } from "../dist/gradle-classpath.js";
 import { collectedTestCount, runAffectedTests } from "../dist/gates.js";
 import { builtinPlugins } from "../dist/plugins/index.js";
 import { emptyDetectedTools } from "../dist/types.js";
@@ -127,7 +128,8 @@ for (const engine of engines) {
         if (["maven", "gradle"].includes(engine)) for (const file of await javaReportFiles(dir)) await rm(file);
         phase = "full";
         if (["maven", "gradle"].includes(engine)) priorReports = await runtimeReportState(dir);
-        const raw = await runCommand(probe.command, fullArgs, { cwd: dir, timeoutMs: 180000, maxOutputBytes: 2 * 1024 * 1024 });
+        const runner = engine === "gradle" ? runGradleTests : runCommand;
+        const raw = await runner(probe.command, fullArgs, { cwd: dir, timeoutMs: 180000, maxOutputBytes: 2 * 1024 * 1024 });
         fullResult = raw;
         assert(!raw.timedOut && !raw.aborted && !raw.truncated, `${item.id}: full-suite process/output incomplete`);
         const retained = path.join(retainedRoot, item.id, "full"); await mkdir(retained, { recursive: true, mode: 0o700 });
@@ -153,7 +155,7 @@ for (const engine of engines) {
         const status = rejectedZeroCollection ? "skipped" : raw.exitCode !== 0 || raw.timedOut ? "failed" : count === 0 ? "skipped" : "passed";
         assert.equal(status, item.fullExpected ?? item.expected, `${item.id}: full-suite result differs\n${raw.stdout}\n${raw.stderr}`);
         if (["success", "failure", "multimodule"].includes(item.scenario)) assert(count > 0, `${item.id}: full suite did not establish executed tests\n${raw.stdout}\n${raw.stderr}`);
-        full = { status, command: raw.command, args: fullArgs, cwd: dir, exitCode: raw.exitCode, collectedTests: count ?? null, durationMs: raw.durationMs, outputHash: raw.outputHash, machineReports, ...(fullJavaAssertions ? { javaAssertions: fullJavaAssertions } : {}),
+        full = { status, command: raw.command, args: raw.args ?? fullArgs, cwd: dir, exitCode: raw.exitCode, collectedTests: count ?? null, durationMs: raw.durationMs, outputHash: raw.outputHash, machineReports, ...(fullJavaAssertions ? { javaAssertions: fullJavaAssertions } : {}),
           ...(rejectedZeroCollection ? { reason: "Gradle explicitly rejected zero discovered tests; no assertion failure is claimed" } : {}) };
       }
       report.cases.push({ id: item.id, requestedCwd, executionCwd: dir, outcome: "passed", expected: item.expected, selected: { status: selected.status, collectedTests: selectedCount ?? null, durationMs: selected.durationMs, records: selected.records, reportArchive: selectedRun.archive, ...(javaAssertions ? { javaAssertions } : {}) }, full });

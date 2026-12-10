@@ -4,7 +4,7 @@ import { isOpenGap } from "./accept.js";
 import { evaluateVerification } from "./decision.js";
 import { validateEvidence } from "./validation.js";
 import { formatShortSummary } from "./report.js";
-import { analyze, analyzeAndWrite, shouldFailRun } from "./run.js";
+import { analyzeWithoutArtifactOutputs, analyzeAndWrite, shouldFailRun } from "./run.js";
 import type { Evidence, FailOnLevel, Gap, RunOptions, SummaryRisk } from "./types.js";
 
 export interface ProvePatchInput extends Partial<Omit<RunOptions, "cwd" | "json" | "format" | "out">> {
@@ -68,7 +68,7 @@ export function readEvidenceFile(filePath: string): Evidence {
 export async function provePatch(input: ProvePatchInput = {}): Promise<ProvePatchResult> {
   const options = runOptionsFromInput(input);
   const writesRequested = input.sign === true || input.out !== undefined || input.sarif !== undefined || input.receipt === true || typeof input.receipt === "string";
-  const evidence = writesRequested ? (await analyzeAndWrite(options)).evidence : await analyze(options);
+  const evidence = writesRequested ? (await analyzeAndWrite(options)).evidence : await analyzeWithoutArtifactOutputs(options);
   evidence.verification = evaluateVerification(evidence);
   const failOn = evidence.effectivePolicy?.failOn ?? undefined;
   const failOnMet = shouldFailRun(evidence);

@@ -94,11 +94,14 @@ try {
   const incoming = path.join(temp, "incoming"); await mkdir(incoming);
   await command(process.execPath, [cli, "run", "--cwd", repo, "--base", base, "--head", head, "--disable-gate", "typecheck", "--disable-gate", "lint", "--disable-gate", "tests", "--out", path.join(incoming, "evidence.json"), "--receipt", path.join(incoming, "evidence.receipt.json")], consumer);
   const eventPath = path.join(temp, "workflow-event.json");
-  const event = { repository: { full_name: "fixture/repo" }, workflow_run: { id: 1, event: "pull_request", head_sha: head, pull_requests: [{ number: 1 }] } };
+  const event = { repository: { full_name: "fixture/repo" }, workflow_run: { id: 1, event: "pull_request", head_sha: head, pull_requests: [{ number: 1, base: { sha: base } }] } };
   await writeFile(eventPath, JSON.stringify(event));
   const publisherArgs = [path.join(root, "scripts/verify-publish.mjs"), incoming];
   await command(process.execPath, publisherArgs, consumer, 0, { GITHUB_EVENT_PATH: eventPath });
   assert((await readFile(path.join(incoming, "verified-comment.md"), "utf8")).startsWith("<!-- patchprove-sticky -->"));
+  event.workflow_run.pull_requests[0].base.sha = "b".repeat(40); await writeFile(eventPath, JSON.stringify(event));
+  await command(process.execPath, publisherArgs, consumer, 1, { GITHUB_EVENT_PATH: eventPath });
+  event.workflow_run.pull_requests[0].base.sha = base;
   event.workflow_run.head_sha = "f".repeat(40); await writeFile(eventPath, JSON.stringify(event));
   await command(process.execPath, publisherArgs, consumer, 1, { GITHUB_EVENT_PATH: eventPath });
   event.workflow_run.head_sha = head; await writeFile(eventPath, JSON.stringify(event));
@@ -125,6 +128,7 @@ try {
   const rawReport = archivedEvidence.executionRecords.flatMap((record) => record.testExecution?.reports ?? [])[0];
   assert(rawReport && !path.isAbsolute(rawReport.path), "Persisted raw-report references must be portable");
   const relocated = path.join(temp, "relocated"); await cp(archived, relocated, { recursive: true }); await rm(archived, { recursive: true, force: true });
+  event.workflow_run.pull_requests[0].base.sha = archiveBase;
   event.workflow_run.head_sha = archiveHead; await writeFile(eventPath, JSON.stringify(event));
   await command(process.execPath, [path.join(root, "scripts/verify-publish.mjs"), relocated], consumer, 0, { GITHUB_EVENT_PATH: eventPath });
   if (retained) {

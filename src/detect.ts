@@ -71,12 +71,12 @@ export interface ToolDetectionLimits {
   probeTimeoutMs?: number;
 }
 
-function remainingProbeMs(limits: ToolDetectionLimits): number {
+function remainingProbeMs(limits: ToolDetectionLimits, defaultMs = 2_000): number {
   if (limits.signal?.aborted) return 0;
   const remaining = limits.deadlineAt === undefined ? Infinity : limits.deadlineAt - Date.now();
   if (!(remaining > 0)) return 0;
-  const perProbe = Number.isFinite(limits.probeTimeoutMs) ? Math.max(0, limits.probeTimeoutMs!) : 2_000;
-  return Math.min(2_000, perProbe, remaining);
+  const perProbe = Number.isFinite(limits.probeTimeoutMs) ? Math.max(0, limits.probeTimeoutMs!) : defaultMs;
+  return Math.min(defaultMs, perProbe, remaining);
 }
 
 /** Observe only the JVM that launches this runner, not daemon or test toolchains. */
@@ -108,7 +108,9 @@ function javaRuntimeFromOutput(runner: "maven" | "gradle", runnerPath: string, o
 }
 
 function probe(command: string, name: string, cwd: string, limits: ToolDetectionLimits, prefix: string[] = [], observeJava?: (runtime: JavaRuntimeProvenance) => void): string | null {
-  const remaining = remainingProbeMs(limits);
+  // JVM launchers and the standalone scanner can take longer than two seconds
+  // on a cold or busy runner. Every probe still shares the analysis deadline.
+  const remaining = remainingProbeMs(limits, name === "mvn" || name === "gradle" ? 10_000 : name === "gitleaks" ? 5_000 : 2_000);
   if (remaining <= 0) return null;
   const identity = IDENTITIES[name];
   if (!identity) return null;

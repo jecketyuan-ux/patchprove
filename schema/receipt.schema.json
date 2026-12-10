@@ -213,7 +213,33 @@
           "type": "string",
           "description": "SPKI DER (base64) for ed25519, so verify does not need the private key."
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "alg": {
+                "const": "ed25519"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "publicKey"
+            ],
+            "properties": {
+              "publicKey": {
+                "minLength": 1
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "publicKey": false
+            }
+          }
+        }
+      ]
     },
     "canonicalizationVersion": {
       "const": "2"

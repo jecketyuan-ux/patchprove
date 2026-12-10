@@ -3,9 +3,11 @@ import { closeSync, fstatSync, openSync, readSync, realpathSync } from "node:fs"
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { isCommit, isRepo, latestAttemptMatches } from "./resolve-pr.mjs";
+
 export const MARKER = "<!-- patchprove-sticky -->";
 const RECEIPT_MARK = /<!-- patchprove-receipt ([^\s]+) -->/;
-const RUN_MARK = /<!-- patchprove-run head=([a-f0-9]{40,64}) run=(\d+) attempt=(\d+) -->/;
+const RUN_MARK = /<!-- patchprove-run head=([a-f0-9]{40,64}) run=(\d+) attempt=(\d+)(?: base=([a-f0-9]{40,64}))? -->/;
 function boundedText(file, limit) {
   const fd = openSync(file, "r");
   try {
@@ -34,20 +36,24 @@ export async function publishComment({
   token, eventPath, commentFile, botLogin = "github-actions[bot]", apiUrl = "https://api.github.com",
   fetchImpl = fetch, delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   runId = Number(process.env.GITHUB_RUN_ID), runAttempt = Number(process.env.GITHUB_RUN_ATTEMPT ?? 1),
+  prNumber = process.env.PATCHPROVE_PR_NUMBER, prBase = process.env.PATCHPROVE_PR_BASE,
 }) {
   if (!token || !eventPath || !commentFile) throw new Error("GITHUB_TOKEN, GITHUB_EVENT_PATH, and COMMENT_FILE are required");
   const event = JSON.parse(boundedText(eventPath, 1024 * 1024));
-  const number = event.pull_request?.number ?? event.workflow_run?.pull_requests?.[0]?.number;
+  const association = event.workflow_run?.pull_requests?.[0];
+  const number = event.pull_request?.number ?? association?.number ?? Number(prNumber);
+  if (prNumber && number !== Number(prNumber)) throw new Error("Mismatched PR identity");
   if (!number) return "Not a pull request; skipping comment.";
   if (!Number.isSafeInteger(number) || number < 1) throw new Error("Invalid pull request number");
   const repo = event.repository?.full_name;
-  if (typeof repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error("Invalid event.repository.full_name");
+  if (!isRepo(repo)) throw new Error("Invalid event.repository.full_name");
   const body = boundedText(commentFile, 60_000);
   if (!body.startsWith(MARKER)) throw new Error("Comment markdown must begin with the sticky marker");
   const head = event.workflow_run?.head_sha ?? event.pull_request?.head?.sha;
+  const baseSha = prBase ?? event.pull_request?.base?.sha ?? association?.base?.sha;
   const run = event.workflow_run?.id ?? runId;
   const attempt = event.workflow_run?.run_attempt ?? runAttempt;
-  if (typeof head !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)) throw new Error("Comment publication requires an exact source head");
+  if (!isCommit(head) || !isCommit(baseSha)) throw new Error("Comment publication requires exact base and head commits");
   if (!Number.isSafeInteger(run) || run < 1 || !Number.isSafeInteger(attempt) || attempt < 1) throw new Error("Comment publication requires a workflow run and attempt identity");
   const headers = {
     Accept: "application/vnd.github+json", Authorization: `Bearer ${token}`,
@@ -55,19 +61,20 @@ export async function publishComment({
   };
   const base = `${apiUrl.replace(/\/$/, "")}/repos/${repo}`;
   const api = `${base}/issues/${number}/comments`;
-  const request = async (url, options = {}) => {
+  const request = async (url, options = {}, beforeWrite) => {
     for (let attempt = 0; attempt < 4; attempt++) {
+      if (beforeWrite && !await beforeWrite()) return null;
       let response;
       try { response = await fetchImpl(url, { ...options, signal: AbortSignal.timeout(10_000), headers: { ...headers, ...options.headers } }); }
       catch (error) {
-        if (attempt === 3) throw error;
+        if (attempt === 3 || options.method === "POST") throw error;
         await delay(Math.min(5000, 250 * 2 ** attempt));
         continue;
       }
       if (response.ok) return response;
       const transient = [429, 500, 502, 503, 504].includes(response.status) ||
         (response.status === 403 && (response.headers.get("retry-after") !== null || response.headers.get("x-ratelimit-remaining") === "0"));
-      if (!transient || attempt === 3) throw new Error(`GitHub comment API failed: ${response.status} ${await response.text()}`);
+      if (!transient || attempt === 3 || options.method === "POST") throw new Error(`GitHub comment API failed: ${response.status} ${await response.text()}`);
       const retryAfter = Number(response.headers.get("retry-after"));
       await response.arrayBuffer();
       await delay(Math.min(5000, Math.max(250 * 2 ** attempt, Number.isFinite(retryAfter) ? retryAfter * 1000 : 0)));
@@ -76,9 +83,11 @@ export async function publishComment({
   };
   const current = async () => {
     const pr = await (await request(`${base}/pulls/${number}`)).json();
-    return pr.state === "open" && pr.head?.sha === head;
+    if (pr.state !== "open" || pr.head?.sha !== head || pr.base?.sha !== baseSha) return false;
+    const latest = await (await request(`${base}/actions/runs/${run}`)).json();
+    return latestAttemptMatches(latest, run, attempt, event.workflow_run?.head_sha);
   };
-  if (!await current()) return `Skipping stale run ${run}: PR #${number} is closed or its head changed.`;
+  if (!await current()) return `Skipping stale run ${run}: PR #${number} no longer matches this open range and run attempt.`;
   let existing;
   for (let page = 1; page <= 100; page++) {
     const response = await request(`${api}?per_page=100&page=${page}`);
@@ -90,17 +99,17 @@ export async function publishComment({
     if (page === 100) throw new Error("GitHub comment pagination budget exceeded");
   }
   const previous = existing?.body.match(RUN_MARK);
-  if (previous && previous[1] === head && (Number(previous[2]) > run || Number(previous[2]) === run && Number(previous[3]) > attempt)) {
+  if (previous && previous[1] === head && (!previous[4] || previous[4] === baseSha) && (Number(previous[2]) > run || Number(previous[2]) === run && Number(previous[3]) > attempt)) {
     return `Skipping stale run ${run} attempt ${attempt}: a newer result is already published.`;
   }
   const clean = body.replace(/\n?<!-- patchprove-run[^\n]*-->/g, "");
-  const provenance = `<!-- patchprove-run head=${head} run=${run} attempt=${attempt} -->\n\nVerified commit \`${head}\` · [workflow run ${run}, attempt ${attempt}](https://github.com/${repo}/actions/runs/${run}/attempts/${attempt})`;
+  const provenance = `<!-- patchprove-run head=${head} run=${run} attempt=${attempt} base=${baseSha} -->\n\nVerified range \`${baseSha}...${head}\` · [workflow run ${run}, attempt ${attempt}](https://github.com/${repo}/actions/runs/${run}/attempts/${attempt})`;
   const finalBody = `${withReceiptComparison(clean, existing ? receiptHash(existing.body) : null).trimEnd()}\n\n${provenance}\n`;
   if (existing && (!Number.isSafeInteger(existing.id) || existing.id < 1)) throw new Error("Invalid existing comment id");
-  if (!await current()) return `Skipping stale run ${run}: PR #${number} head changed before publication.`;
   const response = await request(existing ? `${base}/issues/comments/${existing.id}` : api, {
     method: existing ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body: finalBody }),
-  });
+  }, current);
+  if (!response) return `Skipping stale run ${run}: PR range or run attempt changed before publication.`;
   const saved = await response.json();
   return `${existing ? "Updated" : "Created"} sticky comment ${saved.id}`;
 }

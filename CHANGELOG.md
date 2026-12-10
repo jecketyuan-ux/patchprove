@@ -21,6 +21,8 @@ This section describes the current checkout. It does not announce an npm publica
 
 ### Fixed
 
+- Verification now binds symbolic ranges in the caller checkout, accounts for tests reached across package and language boundaries, and checks TypeScript project references and JUnit assertions. Read-only MCP calls preserve project inputs, cancellation reaches the worker, and signing keys can be rotated between requests. PR publication verifies the live revision and attempt. See the [upgrade and migration checklist](docs/upgrades/2.0-verification.md).
+
 - Added-line parsing preserves valid `++` source lines for both secret scanners. Changed tests retain known dependent tests, JS/TS import extraction uses an AST, execution identities preserve legal special paths, explicit Action head parameters take precedence, and receipt explanations distinguish modern authenticated metadata from historical scope.
 - Git state/path boundaries, changed-test selection, partial multilingual execution, conservative mapping unions, and missing-runner/zero-collection handling.
 - Invalid acceptance-policy types, external-plugin source classification in contracts, and aggregate gap acceptance requiring complete path coverage. Acceptance rules support identity, ownership, expiry, and ticket metadata; findings remain independent.

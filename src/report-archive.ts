@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmdirSync, rmSync } from "node:fs";
+import { open, unlink } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { writeArtifactSet, verifyArtifactSet, type ArtifactEntry } from "./artifacts.js";
-import { accountInput, parseBoundedJson, readBoundedFile } from "./input-budget.js";
+import { accountInput, assertInputActive, parseBoundedJson, readBoundedFile } from "./input-budget.js";
 import { decodeCommandOutput } from "./exec.js";
 import { cargoTestExecution, goTestExecution, readTestReport, unknownTestExecution } from "./test-results.js";
 import { validateEvidence } from "./validation.js";
@@ -108,6 +109,7 @@ export async function withMachineReportArchive<T>(destination: string | undefine
 }> {
   if (!destination) return { result: await action() };
   const session: ArchiveSession = { destination: path.resolve(destination), entries: [], count: 0 };
+  let ownedDirectory: string | undefined;
   try {
     const result = await sessions.run(session, action);
     const manifestPath = path.join(directory(session), "manifest.json");
@@ -115,11 +117,12 @@ export async function withMachineReportArchive<T>(destination: string | undefine
       content: JSON.stringify({ schemaVersion: "1.0.0", kind: "patchprove-machine-report-archive", reportCount: session.count }) + "\n" });
     mkdirSync(session.destination, { recursive: true, mode: 0o700 });
     mkdirSync(directory(session), { mode: 0o700 });
+    ownedDirectory = directory(session);
     chmodSync(directory(session), 0o700);
     writeArtifactSet(session.entries, manifestPath);
     return { result, archive: { manifestPath, manifestHash: hash(readBoundedFile(manifestPath)) } };
   } catch (error) {
-    const cleanup = cleanupArchive(session.directory);
+    const cleanup = cleanupArchive(ownedDirectory);
     throw new ReportArchiveError(`Report archive was not published: ${error instanceof Error ? error.message : String(error)}${cleanup}`);
   }
 }
@@ -174,6 +177,72 @@ function replayContext(value: unknown, format: TestExecution["format"]): ReplayC
     aliases.set(from, alias.to);
   }
   return input as unknown as ReplayContext;
+}
+
+/** Capture a complete worker archive while its private session still exists. */
+export function prepareReportPublication(evidence: Evidence, spool: string, destination: string): (signal?: AbortSignal) => Promise<void> {
+  const archive = evidence.reportArchive;
+  if (!archive) throw new ReportArchiveError("The analysis worker returned no requested report archive");
+  const source = path.dirname(archive.manifestPath);
+  const run = path.basename(source);
+  if (path.dirname(source) !== spool || !/^run-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(run) ||
+      archive.manifestPath !== path.join(source, "manifest.json") || realpathSync.native(source) !== source) {
+    throw new ReportArchiveError("The report archive must belong to this analysis session");
+  }
+  // Check confinement before the general-purpose manifest verifier opens any member.
+  if (!lstatSync(archive.manifestPath).isFile()) throw new ReportArchiveError("Expected a regular report archive manifest");
+  const manifest = parseBoundedJson(readBoundedFile(archive.manifestPath).toString("utf8"), archive.manifestPath) as {
+    artifacts?: Array<{ path: string }>;
+  };
+  if (!Array.isArray(manifest?.artifacts) ||
+      !manifest.artifacts.every(item => item && typeof item.path === "string" &&
+        /^(?:index\.json|[1-9]\d*\.(?:raw|context\.json))$/.test(item.path) &&
+        lstatSync(path.join(source, item.path)).isFile())) {
+    throw new ReportArchiveError("The report archive contains an unexpected member");
+  }
+  const members = reportArtifactEntries(evidence);
+  const target = path.join(destination, run);
+  archive.manifestPath = path.join(target, "manifest.json");
+  for (const record of executionRecordCopies(evidence)) {
+    for (const report of record.testExecution?.reports ?? []) {
+      report.path = path.join(target, path.basename(report.path));
+      report.contextPath = path.join(target, path.basename(report.contextPath));
+    }
+  }
+  return async (signal?: AbortSignal) => {
+    assertInputActive();
+    mkdirSync(destination, { recursive: true, mode: 0o700 });
+    if (lstatSync(target, { throwIfNoEntry: false })) throw new ReportArchiveError("The report archive destination already exists");
+    const pending = mkdtempSync(path.join(destination, ".patchprove-pending-"));
+    const owner = lstatSync(pending, { bigint: true });
+    const written: Array<{ file: string; dev: bigint; ino: bigint }> = [];
+    try {
+      for (const member of members) {
+        assertInputActive();
+        const file = path.join(pending, path.basename(member.path));
+        const handle = await open(file, "wx", 0o600);
+        try {
+          const { dev, ino } = await handle.stat({ bigint: true });
+          written.push({ file, dev, ino });
+          await handle.writeFile(member.content, { signal });
+        } finally { await handle.close(); }
+      }
+      assertInputActive();
+      if (lstatSync(target, { throwIfNoEntry: false })) throw new ReportArchiveError("The report archive destination already exists");
+      renameSync(pending, target);
+    } catch (error) {
+      const cleanupDeadline = Date.now() + 3000;
+      const current = lstatSync(pending, { bigint: true, throwIfNoEntry: false });
+      if (current?.dev !== owner.dev || current.ino !== owner.ino) throw new ReportArchiveError("Report staging directory ownership changed");
+      for (const { file, dev, ino } of written) {
+        if (Date.now() >= cleanupDeadline) throw new ReportArchiveError(`Report staging cleanup exceeded its deadline: ${pending}`);
+        const member = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+        if (member && member.dev === dev && member.ino === ino) await unlink(file);
+      }
+      rmdirSync(pending);
+      throw error;
+    }
+  };
 }
 
 /** Persist portable references before hashing/signing, leaving originals intact. */

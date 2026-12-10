@@ -190,3 +190,10 @@ acceptGaps:
     expect(resolved.sourcePath).toBe(path.join(dir, ".patchprove.yml"));
   });
 });
+
+
+it("validates waiver attribution after combining configured and command-line rules", () => {
+  expect(() => parseConfigObject({ acceptGaps: [{path: "a/**"}, {path: "b/**", ruleId: "accept-1"}] }, "cfg")).toThrow(/duplicate ruleId "accept-1"/);
+  const file = { ...parseConfigObject({ acceptGaps: [{path: "a/**", ruleId: "accept-2"}] }, "cfg"), sourcePath: "cfg" };
+  expect(() => mergeConfig(file, { accept: ["b/**"] })).toThrow(/duplicate ruleId "accept-2"/);
+});

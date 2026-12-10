@@ -14,3 +14,16 @@ it("attributes inherited pytest cases to their collected module rather than the 
     });
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
+
+it("rejects a Java suite whose declared failures conflict with its passing cases", () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "patchprove-junit-count-"));
+  const file = path.join(cwd, "result.xml");
+  const scope = ["src/test/java/ValueTest.java"];
+  try {
+    writeFileSync(file, '<testsuite name="ValueTest" tests="1" failures="1"><testcase name="value"/></testsuite>');
+    const result = readTestReport("java-junit", file, cwd, scope, scope);
+    expect(result.reportStatus).toBe("invalid");
+    expect(result.reason).toContain("failures count");
+    expect(result.executedScope).toEqual([]);
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});

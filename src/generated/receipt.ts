@@ -1,6 +1,6 @@
 /* This file is generated. Do not edit directly.
  * Source: schema/receipt.schema.json
- * Schema SHA-256: f80e36efe01bc652d0055410078e372b4f925bdd868809fed041339faa5d9ea3
+ * Schema SHA-256: 38d5415edad88d337c35c1bbce2638a52a86a90c36a43162f9cf30cbea9eafc6
  * Compiler: json-schema-to-typescript 16.0.0
  * Regenerate with: npm run generate:protocol
  */

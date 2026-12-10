@@ -13,9 +13,9 @@ process.env.TMPDIR = temporaryRoot;
 process.env.TEMP = temporaryRoot;
 process.env.TMP = temporaryRoot;
 try {
-  const input = readJsonInput(request) as RunOptions;
-  const evidence = await analyzeInCurrentProcess(input, temporaryRoot);
-  const content = withInputBudget({ limits: resolveInputLimits(input.inputLimits) }, () => stringifyBoundedJson({ ok: true, evidence }, undefined, "compact"));
+  const { options, prepareArtifactOutputs, baselineCapturePath } = readJsonInput(request) as { options: RunOptions; prepareArtifactOutputs: boolean; baselineCapturePath?: string };
+  const evidence = await analyzeInCurrentProcess(options, temporaryRoot, prepareArtifactOutputs, baselineCapturePath);
+  const content = withInputBudget({ limits: resolveInputLimits(options.inputLimits) }, () => stringifyBoundedJson({ ok: true, evidence }, undefined, "compact"));
   writeFileSync(response, content, { flag: "wx", mode: 0o600 });
 } catch (error) {
   writeFileSync(response, JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }), { flag: "wx", mode: 0o600 });

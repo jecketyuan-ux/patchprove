@@ -1,6 +1,15 @@
 import { matchGlob } from "./glob.js";
 import type { AcceptGapRule, Gap } from "./types.js";
 
+export function assertUniqueAcceptRuleIds(rules: readonly AcceptGapRule[], source: string): void {
+  const used = new Set<string>();
+  for (const [index, rule] of rules.entries()) {
+    const id = rule.ruleId ?? `accept-${index + 1}`;
+    if (used.has(id)) throw new Error(`${source}: duplicate ruleId "${id}"`);
+    used.add(id);
+  }
+}
+
 function activeRule(rule: AcceptGapRule, now = Date.now()): boolean {
   if (!rule.expiresAt) return true;
   const expiresAt = Date.parse(rule.expiresAt);
@@ -31,6 +40,7 @@ export function findAcceptMatch(
  */
 export function applyAcceptedGaps(gaps: Gap[], rules: readonly AcceptGapRule[]): Gap[] {
   if (rules.length === 0) return gaps;
+  assertUniqueAcceptRuleIds(rules, "acceptGaps");
   const now = Date.now();
   const active = rules.map((rule, index) => ({ rule, index })).filter(({ rule }) => activeRule(rule, now));
   return gaps.map((gap) => {

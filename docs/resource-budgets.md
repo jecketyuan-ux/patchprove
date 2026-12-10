@@ -21,3 +21,5 @@ All values must be positive safe integers. Explicitly raise a budget for known l
 `npm run test:resources` measures fixed oversized/deep inputs, streamed capture and cancellation in separate processes with a 256 MiB V8 heap limit. The JSON report records hardware, RSS, CPU, sizes, timings and cancellation latency. Measurements describe one environment; defaults are bounded engineering choices, not universal performance guarantees.
 
 For intentionally larger evidence packs, pass the same trusted JSON ceiling to `patchprove receipt verify`, for example `--max-json-nodes 2000000 --max-json-bytes 16777216`. Reader ceilings are explicit caller policy; the reader never expands limits just because an artifact asks for them. The trusted publisher has a fixed 16 MiB/two-million-token ceiling and abbreviates Markdown for the PR comment while preserving full artifacts.
+
+Version discovery shares the analysis deadline. Each executable has at most two seconds for its identity probe, with five seconds for Gitleaks and ten seconds for the Gradle and Maven launchers to accommodate cold starts. A shorter probe budget takes precedence.

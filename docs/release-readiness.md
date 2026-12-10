@@ -1,6 +1,6 @@
 # 2.0 发布前验收清单
 
-本次复审后的实现与验收以 [U01–U11 实施记录](upgrades/2x-hardening.md) 和候选账本为准。下表保留上一轮本地验收历史；新候选必须绑定自己的源码身份、CI 和产物。Claude/Cursor 与 fork publisher 尚无本次真实宿主记录，保持实验性，不能勾成已验。
+本轮修复与迁移见[验证链修复](upgrades/2.0-verification.md)。既有实现与验收见 [U01–U11 实施记录](upgrades/2x-hardening.md) 和候选账本。下表保留上一轮本地验收历史；新候选必须绑定自己的源码身份、CI 和产物。Claude/Cursor 与 fork publisher 尚无本次真实宿主记录，保持实验性，不能勾成已验。
 
 
 当前交付为 2.0 升级 PR。提交、合并和正式发布分别记录：只有该 PR 当前 head 的远程必需 CI 检查通过后才合并；本轮不创建 release/tag，不执行 `npm publish`。代码能力及 F01–F21 对照见 [实施记录](upgrade-implementation.md)，发布操作见 [PUBLISH](../PUBLISH.md)。
@@ -56,6 +56,8 @@
 | 待验 | 权限不足、缺 artifact、错误 head/摘要、取消 run 等异常 | 不发布伪造或不匹配数据；错误可定位；评论/上传错误不覆盖原始验证门禁结果，artifact 与日志仍可追踪。 |
 | 待验 | 对外声称支持 GitHub SARIF 上传时，实际执行相应上传步骤 | GitHub 接受 SARIF，路径和诊断对应候选证据；否则仅声明已验证本地 SARIF/reviewdog，不声明 Code Scanning 已验。 |
 
+另外验收发布次序：在同一 PR 上连续提交、更新目标分支并重跑旧 attempt；同时记录 PR 当前 base/head、Actions run/attempt 和最终评论中的范围及链接。fork 事件缺少 PR 关联时，验证按源仓库、分支和提交唯一匹配；存在歧义时应跳过。单独重跑部分 CI 若未生成本次 attempt 的证据，请重跑 evidence job。独立消费仓库的复合 Action CI 应使用 Node 22，以 npm engine-strict 安装并核对产物实际范围与退出码。
+
 记录建议：`docs/validation/release/<candidate-sha>/github.md`，列出同仓库/fork PR、workflow run、artifact 和实际 bot 评论链接及测试权限。不要为了通过验收放宽写权限、改用带写凭证的 `pull_request_target` 或绕过校验。
 
 ## 效果宣称门槛：真实开源语料
@@ -69,7 +71,7 @@
 
 ## 正式发布前最后核对
 
-- [ ] 复核 [开发依赖公告快照](validation/development-dependency-audit.json)：本次完整审计报告 7 项公告（含 2 项 critical），生产依赖审计仍为 0。涉及 Vitest/Vite 测试工具链、worker 与 source-map；默认 CI 使用只读 `vitest run`，不启用可远程访问的测试 API/开发服务器，发布包不携带开发依赖。仍需逐项记录版本修复及调用链分诊，不能把生产审计为 0 写成全部依赖无公告，也不能用强制升级跳过迁移验证。
+- [ ] 在候选锁文件上重新运行生产与完整 npm 审计并归档。2026-12-10 修复工作区更新六个依赖后，两项均返回 0 个已知公告。[历史开发依赖审计](validation/development-dependency-audit.json)
 - [ ] 本页仍为“待验”的支持平台/宿主能力已取得实际记录；未验证能力明确缩小公开支持范围，不能直接勾选完成。
 - [ ] 对候选提交重新核对迁移文档、依赖审计、包内容与版本；从最终 tarball 验证双 bin、协议 1/2、安装后 schema、签名策略及产物验证。
 - [ ] 维护者保留灰度项目的旧/新判定差异、缺工具/缺证据原因及回退记录，不把兼容开关当作隐藏实际失败的方法。

@@ -135,6 +135,16 @@ describe.skipIf(process.platform === "win32")("gate execution accounting", () =>
     expect(result.records?.[0]?.collectedTests).toBe(2);
   });
 
+  it("fails a Java gate when Maven tolerates a reported assertion failure", async () => {
+    const dir = fixture();
+    const report = "target/surefire-reports";
+    const xml = '<testsuite name="fixture.ValueTest" tests="1" failures="1"><testcase name="value"><failure/></testcase></testsuite>';
+    const runner = fake(dir, "mvn", `const fs=require("node:fs");fs.mkdirSync("${report}",{recursive:true});fs.writeFileSync("${report}/TEST-fixture.ValueTest.xml",${JSON.stringify(xml)});`);
+    const result = await runAffectedTests(dir, { ...emptyDetectedTools(), maven: true, mavenBin: runner }, ["src/test/java/fixture/ValueTest.java"]);
+    expect(result.status).toBe("failed");
+    expect(result.records?.[0]).toMatchObject({ status: "failed", exitCode: 0, reason: result.reason, testExecution: { counts: { failed: 1 } } });
+  });
+
   it("leaves a selected Maven module incomplete when only its sibling generates fresh results", async () => {
     const dir = fixture();
     const runner = fake(dir, "mvn", `const fs=require('node:fs');fs.mkdirSync('api/target/surefire-reports',{recursive:true});fs.writeFileSync('api/target/surefire-reports/TEST-fixture.ValueTest.xml','<testsuite name="fixture.ValueTest" tests="1"><testcase name="one"/></testsuite>');`);

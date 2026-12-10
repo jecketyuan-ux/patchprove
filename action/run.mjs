@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 
@@ -31,10 +31,11 @@ else {
   receipt = input("receipt") ? path.resolve(target, input("receipt")) : out.replace(/\.json$/, "") + ".receipt.json";
   args.push("--receipt", receipt);
 }
-if ((!input("base") || !input("head")) && process.env.GITHUB_EVENT_NAME === "pull_request") {
-  const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
-  if (!input("base")) args.push("--base", event.pull_request.base.sha);
-  if (!input("head")) args.push("--head", event.pull_request.head.sha);
+const pr = process.env.GITHUB_EVENT_NAME === "pull_request"
+  ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")).pull_request : null;
+if (pr) {
+  if (!input("base")) args.push("--base", pr.base.sha);
+  if (!input("head")) args.push("--head", pr.head.sha);
 }
 if (process.env.GITHUB_EVENT_NAME === "pull_request_target") {
   throw new Error("Run patchprove on pull_request with read-only permissions; publish the saved report from a separate trusted workflow");
@@ -46,7 +47,12 @@ writeFileSync(comment, result.stdout ?? "", "utf8");
 const status = result.status ?? 2;
 const reports = input("reports-dir") ? path.resolve(target, input("reports-dir")) : "";
 if (process.env.GITHUB_OUTPUT) {
-  for (const [key, value] of Object.entries({ comment, cli_status: String(status), receipt, evidence: out, sarif, reports })) {
+  let matchesPr = false;
+  if (pr && (status === 0 || status === 1) && existsSync(out)) {
+    const { range } = JSON.parse(readFileSync(out, "utf8"));
+    matchesPr = range?.base === pr.base.sha && range?.head === pr.head.sha;
+  }
+  for (const [key, value] of Object.entries({ comment, matches_pr: String(matchesPr), cli_status: String(status), receipt, evidence: out, sarif, reports })) {
     if (/[\r\n]/.test(value)) throw new Error(`Invalid output ${key}`);
     appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
   }

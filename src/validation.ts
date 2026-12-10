@@ -4,7 +4,7 @@ import { Ajv, type AnySchema, type ValidateFunction } from "ajv";
 import addFormatsModule from "ajv-formats";
 import type { FormatsPlugin } from "ajv-formats";
 import { maxRisk } from "./risk.js";
-import { evaluateHistoricalVerification, evaluateStoredVerification, evaluateVerification, hasUnprovenTestSuccess } from "./decision.js";
+import { evaluateHistoricalVerification, evaluateStoredVerification, hasUnprovenTestSuccess } from "./decision.js";
 import { emptyContractResult } from "./types.js";
 import { reportReferences } from "./report-references.js";
 import type { Evidence, EvidenceReceipt } from "./types.js";
@@ -215,7 +215,7 @@ export function validateEvidence(value: unknown, source = "evidence"): Evidence 
   if (major === 2) {
     const historicalScope = !evidence.environment && !evidence.resolutionProvenance && hasUnprovenTestSuccess(evidence);
     const decision = historicalScope ? evaluateHistoricalVerification(evidence)
-      : modernProvenance ? evaluateVerification(evidence) : evaluateStoredVerification(evidence);
+      : evaluateStoredVerification(evidence, Boolean(modernProvenance));
     if (evidence.verification!.status !== decision.status) throw new Error(`${source}: /verification/status contradicts policy, plan, or execution facts (${decision.status})`);
     if (evidence.verification!.strict !== decision.strict) throw new Error(`${source}: /verification/strict contradicts the effective policy`);
   }

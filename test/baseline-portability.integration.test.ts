@@ -1,8 +1,9 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { provePatch } from "../src/mcp-tools.js";
 import { analyze } from "../src/run.js";
 import { writeBaseline } from "../src/baseline.js";
 import type { RunOptions } from "../src/types.js";
@@ -39,6 +40,42 @@ function options(root: string, out: string): RunOptions {
 }
 
 describe("portable baselines through SDK analysis", () => {
+  it("seeds and atomically refreshes a tracked baseline, then applies a new comparison threshold", async () => {
+    const repo = repository();
+    const cli = path.resolve("dist/cli.js");
+    const file = path.join(repo, ".patchprove", "baseline.json");
+    writeFileSync(path.join(repo, ".patchprove.yml"), config + "baseline: .patchprove/baseline.json\n");
+    const save = () => execFileSync(process.execPath, [cli, "baseline", "save", "--cwd", repo], { encoding: "utf8" });
+    expect(save()).toContain("wrote baseline");
+    git(repo, "add", ".patchprove/baseline.json"); git(repo, "commit", "-qm", "keep baseline");
+    writeFileSync(path.join(repo, "README.md"), "Updated guide\n");
+    expect(save()).toContain("wrote baseline");
+    expect(JSON.parse(readFileSync(file, "utf8")).impact.changedFiles.map((f: {path: string}) => f.path)).toEqual(["README.md"]);
+    const current = await analyze({ ...options(repo, path.join(directory(), "out.json")), failOnNewGaps: "high" });
+    expect(current.baselineComparison?.compatibility?.compatible).toBe(true);
+    expect(current.verification?.status).toBe("passed");
+    expect(current.effectivePolicy?.hash).not.toBe(JSON.parse(readFileSync(file, "utf8")).effectivePolicy.hash);
+  }, hostTestTimeout);
+
+  it("keeps CLI baseline capture out of JavaScript SDK and MCP analysis options", async () => {
+    const repo = repository();
+    writeFileSync(path.join(repo, ".patchprove.yml"), config + "baseline: .patchprove/baseline.json\n");
+    const publicOptions = { cwd: repo, baselineCapturePath: path.join(repo, ".patchprove", "baseline.json") };
+    await expect(provePatch(publicOptions)).rejects.toThrow(/Configured baseline evidence not found/);
+  }, hostTestTimeout);
+
+  it("rejects a configured comparison threshold without a baseline before applying relaxed completeness", () => {
+    const repo = repository();
+    const args = [path.resolve("dist/cli.js"), "run", "--cwd", repo, "--no-strict", "--out", path.join(directory(), "out.json")];
+    const missing = spawnSync(process.execPath, [...args, "--fail-on-new-gaps", "high"], { encoding: "utf8" });
+    expect(missing.status).toBe(2);
+    expect(missing.stderr).toContain("requires a baseline");
+    writeFileSync(path.join(repo, ".patchprove.yml"), config + "failOnNewGaps: high\n");
+    const configured = spawnSync(process.execPath, args, { encoding: "utf8" });
+    expect(configured.status).toBe(2);
+    expect(configured.stderr).toContain("requires a baseline");
+  }, hostTestTimeout);
+
   it("rejects a baseline when an auto-discovered plugin changes under the same configuration", async () => {
     const source = repository();
     const outputs = directory();

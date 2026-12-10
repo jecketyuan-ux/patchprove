@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { toPosix } from "./paths.js";
 import { readJsonInput } from "./input-budget.js";
 import { runCommand, type CommandResult } from "./exec.js";
 import type { Diagnostic, Evidence, ExecutionLimits, ExecutionRecord } from "./types.js";
@@ -30,7 +31,7 @@ function string(value: unknown, field: string): string {
   return value;
 }
 function relative(value: unknown): string {
-  const item = string(value, "scope path").replaceAll("\\", "/");
+  const item = toPosix(string(value, "scope path"));
   if (path.posix.isAbsolute(item) || /^[a-z]:/i.test(item) || item.split("/").includes("..")) throw new Error("Scope paths must stay inside the repository");
   return item.replace(/^\.\//, "");
 }

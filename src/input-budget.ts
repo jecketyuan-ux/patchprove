@@ -86,6 +86,16 @@ export function parseBoundedJson(text: string, source = "JSON input"): unknown {
   assertInputActive();
   return value;
 }
+
+/** JSONC accepted by TypeScript project settings: comments, a UTF-8 BOM and trailing commas. */
+export function parseBoundedJsonc(text: string, source: string): unknown {
+  assertInputActive();
+  if (Buffer.byteLength(text) > inputLimits().maxJsonBytes) throw new InputBudgetError(`${source}: JSON exceeds maxJsonBytes budget`);
+  const cleaned = text.replace(/^\uFEFF/, "").replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g,
+    (token) => token.startsWith("/") ? " " : token);
+  return parseBoundedJson(cleaned.replace(/"(?:\\.|[^"\\])*"|,\s*(?=[}\]])/g, (token) => token.startsWith('"') ? token : ""), source);
+}
+
 export function readJsonInput(file: string): unknown {
   return parseBoundedJson(readBoundedFile(file, Math.min(inputLimits().maxFileBytes, inputLimits().maxJsonBytes)).toString("utf8"), file);
 }

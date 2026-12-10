@@ -55,6 +55,12 @@ describe("optional ecosystem evidence", () => {
     expect(result.records).toEqual([]);
     expect(result.mappingEvidence[0]).toMatchObject({ source: "src/a.py", test: "tests/test_a.py", precision: "historical", origin: "testmon-export" });
   });
+  it("distinguishes native path separators from literal POSIX path bytes", () => {
+    const source = "src\\value.py";
+    const f = fixture("testmon", { mappings: [{ source, tests: ["tests/test_value.py"] }] });
+    const result = loadAdapterEvidence(f.inputs, { cwd: f.cwd, snapshotHash });
+    expect(result.mappingEvidence[0]?.source).toBe(process.platform === "win32" ? "src/value.py" : source);
+  });
   it.each([{ inputHash: "b".repeat(64) }, { snapshotHash: "old-snapshot" }, { adapterVersion: "" }, { schemaVersion: "2" }])("rejects unbound or malformed provenance %j", (extra) => {
     const f = fixture("nx", { tasks: [] }, extra); const result = loadAdapterEvidence(f.inputs, { cwd: f.cwd, snapshotHash });
     expect(result.records).toEqual([]); expect(result.diagnostics[0]?.severity).toBe("error");

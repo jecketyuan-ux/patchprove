@@ -9,6 +9,6 @@ describe("normalizeRel", () => {
 
   it("normalizes relative paths to posix", () => {
     expect(normalizeRel("./src/foo.ts")).toBe("src/foo.ts");
-    expect(normalizeRel("src\\foo.ts")).toBe("src/foo.ts");
+    expect(normalizeRel("src\\foo.ts")).toBe(process.platform === "win32" ? "src/foo.ts" : "src\\foo.ts");
   });
 });

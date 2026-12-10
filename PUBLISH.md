@@ -23,3 +23,7 @@ Stable release requires the exact candidate to pass [all live acceptance gates](
 Normal publication from a source checkout runs this gate through `prepublishOnly`. Packing and installing remain available without a completed live ledger. `--ignore-scripts` explicitly bypasses npm lifecycle hooks and is not an approved release procedure; the hook is an operational guard, not a security boundary.
 
 After release authorization, a maintainer with npm access may run `npm publish`, then create and push the reviewed `v2.0.0` tag. Update registry examples and pin Action usage to that released, reviewed commit. These external operations are not performed by documentation or package verification.
+
+## Documentation site
+
+The Docs workflow builds the Jekyll artifact on documentation changes to main. Deployment runs when the repository has GitHub Pages enabled. To publish the site, select **GitHub Actions** under **Settings → Pages → Build and deployment**, then run the Docs workflow. The resulting deployment URL belongs to that run.

@@ -28,10 +28,14 @@ it("signs, moves and independently replays a real Vitest report, then rejects ta
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "healthy baseline");
   symlinkSync(path.resolve("node_modules"), path.join(root, "node_modules"), process.platform === "win32" ? "junction" : "dir");
   write(root, "src/value.js", "export const value=1; // reviewed change\n");
+  const base = git("rev-parse", "HEAD").toString().trim();
+  git("add", "src/value.js");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "reviewed change");
+  const head = git("rev-parse", "HEAD").toString().trim();
   const pack = path.join(root, "pack");
   const key = "hmac:public-report-archive-fixture-key";
   process.env.PATCHPROVE_SIGNING_KEY = key;
-  const { evidence, exitCode } = await analyzeAndWrite({ cwd: root, json: true, format: "json", out: path.join(pack, "evidence.json"),
+  const { evidence, exitCode } = await analyzeAndWrite({ cwd: root, base, head, isolate: false, json: true, format: "json", out: path.join(pack, "evidence.json"),
     reportsDir: path.join(pack, "machine-reports"), receipt: path.join(pack, "evidence.receipt.json"), sign: true,
     timeoutMs: 20_000, disableGate: ["typecheck", "lint", "secrets"] });
   expect(exitCode, JSON.stringify({ verification: evidence.verification, gaps: evidence.gaps, checks: evidence.checks }, null, 2)).toBe(0);
@@ -54,7 +58,7 @@ it("signs, moves and independently replays a real Vitest report, then rejects ta
   expect(raw.path).toMatch(/^machine-reports\/run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/1\.raw$/);
   const eventPath = path.join(temporary(), "event.json");
   writeFileSync(eventPath, JSON.stringify({ repository: { full_name: "fixture/repo" }, workflow_run: {
-    id: 1, event: "pull_request", head_sha: movedEvidence.range.head, pull_requests: [{ number: 1 }],
+    id: 1, event: "pull_request", head_sha: movedEvidence.range.head, pull_requests: [{ number: 1, base: { sha: base } }],
   } }));
   const published = spawnSync(process.execPath, [path.resolve("scripts/verify-publish.mjs"), moved], {
     encoding: "utf8", env: { ...process.env, GITHUB_EVENT_PATH: eventPath },

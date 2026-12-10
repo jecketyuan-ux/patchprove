@@ -10,7 +10,7 @@ import { executeHook, isHookAdapter, isHookEvent } from "./hook.js";
 import { executeInitAgent } from "./init-agent.js";
 import { startMcpServer } from "./mcp.js";
 import { readEvidenceFile } from "./mcp-tools.js";
-import { analyze, executeRun } from "./run.js";
+import { analyzeWithoutArtifactOutputs, executeRun } from "./run.js";
 import { collectGitSnapshot } from "./git.js";
 import { defaultReceiptPath, readReceiptFile, verifyReceipt } from "./receipt.js";
 import { TOOL_VERSION, type CheckId, type FailOnLevel, type RunOptions } from "./types.js";
@@ -86,6 +86,7 @@ function parsePipelineOpts(opts: PipelineCliOptions): Omit<RunOptions, "json" | 
     return "invalid";
   };
   if (failOn === "invalid" || failOnNewGaps === "invalid") return "invalid";
+  if (opts.sign && opts.receipt === false) return invalid("--sign requires a receipt; remove --no-receipt");
   if ((opts.disableGate ?? []).some((id) => !isCheckId(id))) {
     return invalid("--disable-gate must be typecheck, lint, tests, or secrets");
   }
@@ -134,7 +135,7 @@ function parsePipelineOpts(opts: PipelineCliOptions): Omit<RunOptions, "json" | 
   } as Omit<RunOptions, "json" | "format" | "out"> & { out?: string };
 }
 
-const program = new Command();
+const program = new Command().exitOverride((error) => { process.exit(error.exitCode === 0 ? 0 : 2); });
 
 program
   .name("patchprove")
@@ -290,16 +291,17 @@ baseline
       const out = path.resolve(opts.out ?? path.join(root, DEFAULT_BASELINE_REL));
       const evidence = opts.from
         ? readEvidenceFile(opts.from)
-        : await analyze({
+        : await analyzeWithoutArtifactOutputs({
             cwd,
             json: true,
             format: "json",
             out,
+            failOnNewGaps: "none",
             config: opts.config,
             spec: opts.spec,
             base: opts.base,
             head: opts.head,
-          });
+          }, out);
       const written = writeBaseline(out, evidence);
       process.stdout.write(`wrote baseline ${written}\n`);
       process.exitCode = 0;
@@ -314,7 +316,6 @@ const artifacts = program.command("artifacts").description("Verify an artifact s
 artifacts
   .command("verify")
   .description("Verify every artifact's exact bytes against a manifest")
-  .exitOverride((error) => { process.exit(error.exitCode === 0 ? 0 : 2); })
   .argument("<manifest>", "Path to <evidence>.manifest.json")
   .action((manifestPath: string) => {
     try {

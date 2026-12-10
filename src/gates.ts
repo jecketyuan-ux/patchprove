@@ -9,6 +9,7 @@ import type { DiffFile } from "./git.js";
 import { builtinPlugins, type LanguagePlugin } from "./plugins/index.js";
 import type { PluginContext } from "./plugins/types.js";
 import { javaClassFromPath } from "./plugins/java.js";
+import { runGradleTests } from "./gradle-classpath.js";
 import { scanSecrets } from "./secrets.js";
 import { parseAddedLines } from "./added-lines.js";
 import { cargoTestExecution, goTestExecution, readTestReport, unknownTestExecution } from "./test-results.js";
@@ -64,15 +65,39 @@ async function runUnits(cwd: string, id: "typecheck" | "lint",
   const parts: CheckResult[] = [];
   for (const unit of units) {
     if (!unit.command) {
-      const part = skipped(unit.cwd, id, unit.id.slice(id.length + 1), unit.reason, unit.scope);
+      const name = unit.id.slice(id.length + 1);
+      const part = skipped(unit.cwd, id, unit.solution ? `${name}:unverified` : name, unit.reason, unit.scope);
       part.records![0]!.required = unit.required;
       if (unit.policy?.mode === "not-applicable") part.records![0]!.status = "not-applicable";
       parts.push(part);
       continue;
     }
-    const result = await runCommand(unit.command, unit.args, { cwd: unit.cwd, timeoutMs: GATE_TIMEOUT_MS, ...limits });
+    const result = await runCommand(unit.command, unit.args, { cwd: unit.cwd, timeoutMs: GATE_TIMEOUT_MS, ...limits,
+      ...(unit.solution ? { input: JSON.stringify(unit.solution) } : {}) });
     const part = fromProcess(unit.cwd, id, unit.id.slice(id.length + 1), `${id} (${unit.name})`, unit.command, unit.args, unit.scope, result, unit.toolVersion);
-    part.records![0]!.required = unit.required;
+    const record = part.records![0]!;
+    record.required = unit.required;
+    if (unit.solution) part.detail = clip(result.stderr);
+    if (unit.solution && part.status === "passed") {
+      const requested = new Set(unit.solution.changed);
+      let missing: string[] = unit.solution.changed;
+      let valid = false;
+      try {
+        const reported: unknown = JSON.parse(result.stdout);
+        valid = !result.truncated && Array.isArray(reported) && reported.every(file => requested.has(file));
+        if (valid) missing = reported as string[];
+      } catch { /* Incomplete output cannot establish the checked scope. */ }
+      if (!valid || missing.length) {
+        part.status = "skipped";
+        const missingSet = new Set(missing);
+        const examples = missing.slice(0, 3).join(", ") + (missing.length > 3 ? ` (+${missing.length - 3} more)` : "");
+        part.reason = valid ? `Changed files without a TypeScript semantic check: ${examples}` : "No usable TypeScript project scope report";
+        record.scope = valid ? unit.scope.filter(file => !missingSet.has(file)) : [];
+        if (!valid) record.status = "skipped";
+        const unverified = skipped(unit.cwd, id, `${unit.id.slice(id.length + 1)}:unverified`, part.reason, valid ? missing : unit.scope);
+        part.records!.push(...unverified.records!);
+      }
+    }
     parts.push(part);
   }
   if (parts.length) return aggregate(id, id, parts);
@@ -188,9 +213,17 @@ export async function runAffectedTests(cwd: string, tools: DetectedTools, mapped
     const reportPath = reportDir ? path.join(reportDir, fileFormat === "pytest-junit" ? "results.xml" : "results.json") : undefined;
     if (reportPath) args.push(...(fileFormat === "pytest-junit" ? [`--junitxml=${reportPath}`, "-o", "junit_family=xunit1"] : fileFormat === "jest-json" ? ["--json", "--outputFile", reportPath] : ["--reporter=json", "--outputFile", reportPath]));
     let result: CommandResult;
+    let gradleArgs: string[] | undefined;
     let proof: TestExecution | undefined;
     try {
-      result = await runCommand(cmd.command, args, { cwd: unit.cwd, timeoutMs: GATE_TIMEOUT_MS, ...limits });
+      const execution = { cwd: unit.cwd, timeoutMs: GATE_TIMEOUT_MS, ...limits };
+      if (gradle && plugin.id === "java") {
+        const ran = await runGradleTests(cmd.command, args, execution);
+        result = ran;
+        gradleArgs = ran.args;
+      } else {
+        result = await runCommand(cmd.command, args, execution);
+      }
       if (reportPath && fileFormat) proof = readTestReport(fileFormat, reportPath, cwd, scope, undefined, unit.cwd);
       if (plugin.id === "rust") proof = archiveMachineReport({ format: "cargo-harness", raw: result.stdoutBytes ?? Buffer.from(result.stdout), cwd, requestedScope: scope, truncated: result.truncated }, cargoTestExecution(result.stdout, scope, result.truncated));
       if (plugin.id === "go") {
@@ -230,7 +263,7 @@ export async function runAffectedTests(cwd: string, tools: DetectedTools, mapped
     proof ??= unknownTestExecution("unavailable", scope, `No supported result adapter for plugin ${plugin.id}`);
     proof.sourceFiles = sourceFiles;
     const count = proof.reportStatus === "validated" || proof.reportStatus === "partial" ? proof.counts.collected : undefined;
-    const persistedArgs = reportPath ? args.map(arg => arg.replace(reportPath, "<test-report>")) : args;
+    const persistedArgs = gradleArgs ?? (reportPath ? args.map(arg => arg.replace(reportPath, "<test-report>")) : args);
     const part = fromProcess(unit.cwd, "tests", unit.id.slice(6), cmd.name, cmd.command, persistedArgs, scope, result,
       unitTools.versions?.[plugin.id === "javascript" ? unitTools.vitestBin === cmd.command ? "vitest" : "jest" :
         plugin.id === "python" ? "pytest" : plugin.id === "rust" ? "cargo" : plugin.id === "java" ? unitTools.gradleBin === cmd.command ? "gradle" : "mvn" : plugin.id], count);
@@ -241,7 +274,11 @@ export async function runAffectedTests(cwd: string, tools: DetectedTools, mapped
       execution.testExecution = proof;
       execution.scope = proof.executedScope.filter((file) => !proof!.unknownScope.includes(file));
       if (part.status !== "failed" && execution.scope.length === 0) execution.status = "skipped";
-      const missing = scope.filter((file) => !proof!.executedScope.includes(file) || proof!.unknownScope.includes(file));
+      const missing = proof.reportStatus === "validated" ? scope.filter((file) => !proof!.executedScope.includes(file) || proof!.unknownScope.includes(file)) : scope;
+      if (proof.reportStatus !== "validated" && execution.status === "passed") {
+        execution.status = "skipped";
+        execution.scope = [];
+      }
       if (part.status !== "failed" && (missing.length > 0 || proof.counts.skipped > 0)) {
         const unverified = [...new Set([...missing, ...proof.skippedScope])];
         const uncollected = skipped(cwd, "tests", `${unit.id.slice(6)}:unverified`, proof.reason ?? (proof.counts.collected === 0 ? "Test runner collected zero tests" : "Selected tests were excluded, skipped, or have no execution report"), unverified);
@@ -251,6 +288,7 @@ export async function runAffectedTests(cwd: string, tools: DetectedTools, mapped
       if (proof.counts.failed > 0 && part.status !== "failed") {
         part.status = "failed"; part.reason = "Machine report contains failed tests";
         execution.status = "failed";
+        execution.reason = part.reason;
       }
     }
     // A truncated summary cannot establish whether test collection succeeded.

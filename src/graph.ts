@@ -2,12 +2,13 @@ import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { accountInput, assertInputActive, inputLimits, InputBudgetError, readBoundedFile } from "./input-budget.js";
-import { extname, normalizeRel } from "./paths.js";
+import { extname, normalizeRel, parentDir } from "./paths.js";
 import { builtinPlugins, isPluginTestFile, type LanguagePlugin } from "./plugins/index.js";
 import type { PluginContext } from "./plugins/types.js";
 import { uniqueSorted } from "./plugins/types.js";
 import type { Diagnostic } from "./types.js";
 import { parseJsDependencies } from "./plugins/js-parser.js";
+import { isGoTestFile } from "./plugins/go.js";
 
 const SKIP_RE = /(^|\/)(node_modules|dist|coverage|\.git|vendor|target|build|\.patchprove)(\/|$)/;
 
@@ -167,20 +168,32 @@ export function buildImportGraph(
     imports.set(rel, resolvedImportsFor(rel, text, existing, plugins, context, diagnostics, resolutions, parsed?.specifiers));
   }
 
-  const reachableFrom = new Map<string, Set<string>>();
-  const walk = (start: string): Set<string> => {
-    const cached = reachableFrom.get(start);
-    if (cached) return cached;
+  // Go tests compile with their package's production files. Those files may
+  // import changed packages even when the test has no explicit project import.
+  const goPackages = new Map<string, string[]>();
+  if (plugins.find((plugin) => plugin.extensions.includes(".go"))?.id === "go") {
+    for (const file of existing) {
+      assertInputActive();
+      if (extname(file) !== ".go" || isGoTestFile(file)) continue;
+      const dir = parentDir(file);
+      const members = goPackages.get(dir);
+      if (members) members.push(file);
+      else goPackages.set(dir, [file]);
+    }
+  }
+  const walk = (seeds: readonly string[], alreadyKnown?: ReadonlySet<string>): Set<string> => {
     const seen = new Set<string>();
-    const stack = [...(imports.get(start) ?? [])];
+    const stack: string[] = [];
+    const enqueue = (file: string): void => {
+      if (seen.has(file) || alreadyKnown?.has(file)) return;
+      seen.add(file);
+      stack.push(file);
+    };
+    for (const seed of seeds) enqueue(seed);
     while (stack.length) {
       assertInputActive();
-      const next = stack.pop();
-      if (!next || seen.has(next)) continue;
-      seen.add(next);
-      for (const dep of imports.get(next) ?? []) stack.push(dep);
+      for (const dep of imports.get(stack.pop()!) ?? []) enqueue(dep);
     }
-    reachableFrom.set(start, seen);
     return seen;
   };
 
@@ -194,10 +207,22 @@ export function buildImportGraph(
   };
 
   const testFiles = new Set([...existing].filter((file) => isPluginTestFile(file, plugins, context)));
+  const goPackageReach = new Map<string, Set<string>>();
   for (const file of testFiles) {
     assertInputActive();
     addImporter(file, file);
-    for (const source of walk(file)) {
+    let packageReach: Set<string> | undefined;
+    if (isGoTestFile(file)) {
+      const dir = parentDir(file);
+      packageReach = goPackageReach.get(dir);
+      const members = goPackages.get(dir);
+      if (!packageReach && members) {
+        packageReach = walk(members);
+        goPackageReach.set(dir, packageReach);
+      }
+      for (const source of packageReach ?? []) addImporter(source, file);
+    }
+    for (const source of walk(imports.get(file) ?? [], packageReach)) {
       addImporter(source, file);
     }
   }

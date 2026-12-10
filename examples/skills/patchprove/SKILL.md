@@ -2,7 +2,7 @@
 name: patchprove
 description: Run model-free patch evidence (impact → checks → gaps → risk) before claiming a change is done. Use when finishing a patch, before saying done, after edits that need verification, or when the user asks to prove residual gaps. Not a CI replacement and not an LLM review.
 license: MIT
-compatibility: Designed for Claude Code, Cursor, and similar agents. Requires git and Node 20+. Works via `patchprove` CLI or MCP tools prove_patch / list_gaps.
+compatibility: Designed for Claude Code, Cursor, and similar agents. Requires git and Node 22+. Works via `patchprove` CLI or MCP tools prove_patch / list_gaps.
 ---
 
 # patchprove
@@ -47,7 +47,7 @@ If MCP is not configured, use the CLI. Do not invent evidence.
 3. **Gaps** — unmapped sources, missing tools, unsupported languages
 4. **Risk** — max of findings + **open** gaps (`none` … `critical`)
 
-If the repo has `SPEC.md` or `.patchprove/spec.yml`, contract failures mean the patch is not done. If a baseline exists, new gaps are regressions — do not claim done. A receipt (`evidence.receipt.json`) hashes the pack so the same diff verifies as the same `contentHash`; run `patchprove receipt verify evidence.json` when you need to re-check.
+If the repo has `SPEC.md` or `.patchprove/spec.yml`, contract failures mean the patch is not done. If a baseline exists, new gaps are regressions — do not claim done. A receipt (`evidence.receipt.json`) binds the canonical evidence fields to a `contentHash`; run `patchprove receipt verify evidence.json` when you need to re-check.
 
 If `list_gaps.claimDone` is false or `verification.status` is `failed` or `incomplete`, keep working. Zero open gaps does not establish completion: failed checks, contracts, baseline thresholds, or missing execution provenance still prevent a passed decision. Human acceptance changes residual-risk policy; it does not turn a failed execution into a pass.
 

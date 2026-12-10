@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildEvidence } from "../src/evidence.js";
-import { evaluateVerification } from "../src/decision.js";
+import { evaluateStoredVerification, evaluateVerification } from "../src/decision.js";
 import { mergeConfig } from "../src/config.js";
 import { DEFAULT_INPUT_LIMITS } from "../src/input-budget.js";
 import type { Evidence, ExecutionRecord } from "../src/types.js";
@@ -28,6 +28,14 @@ function record(scope = ["a.ts"]): ExecutionRecord {
 }
 
 describe("shared verification decision", () => {
+  it("requires an evaluated baseline for current completion while preserving an earlier recorded decision", () => {
+    const evidence = complete();
+    evidence.effectivePolicy!.strict = false;
+    evidence.effectivePolicy!.failOnNewGaps = "high";
+    expect(evaluateStoredVerification(evidence, true).status).toBe("passed");
+    expect(evaluateVerification(evidence)).toMatchObject({ status: "failed", reasons: [{ code: "baseline-required" }] });
+  });
+
   it.each([
     ["actual plugin set", (evidence: Evidence) => { delete evidence.environment!.plugins; }],
     ["plugin policy binding", (evidence: Evidence) => { delete evidence.effectivePolicy!.pluginSetHash; }],

@@ -173,7 +173,7 @@ runs:
         set -euo pipefail
         REPO_ROOT="$(cd "$ACTION_PATH/.." && pwd)"
         cd "$REPO_ROOT"
-        npm ci
+        npm ci --engine-strict
         npm run build
         echo "PATCHPROVE_BIN=$REPO_ROOT/dist/cli.js" >> "$GITHUB_ENV"
     - name: Run patchprove
@@ -215,7 +215,7 @@ runs:
       run: node "${{ github.action_path }}/run.mjs"
     - name: Sticky PR comment
       id: publish
-      if: always() && inputs.comment != 'false' && steps.run.outputs.comment != '' && github.event_name == 'pull_request'
+      if: always() && inputs.comment != 'false' && steps.run.outputs.matches_pr == 'true' && github.event_name == 'pull_request'
       continue-on-error: true
       shell: bash
       env:

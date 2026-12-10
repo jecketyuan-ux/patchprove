@@ -76,9 +76,9 @@ export function createMcpServer(): McpServer {
       description: PROVE_PATCH_DESCRIPTION,
       inputSchema: provePatchShape,
     },
-    async (args) => {
+    async (args, { signal }) => {
       try {
-        const result = await provePatch(args);
+        const result = await provePatch({ ...args, signal });
         return { content: [{ type: "text", text: provePatchToMcpContent(result) }] };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -97,9 +97,9 @@ export function createMcpServer(): McpServer {
       description: LIST_GAPS_DESCRIPTION,
       inputSchema: listGapsShape,
     },
-    async (args) => {
+    async (args, { signal }) => {
       try {
-        const result = await listGaps(args);
+        const result = await listGaps({ ...args, signal });
         return { content: [{ type: "text", text: listGapsToMcpContent(result) }] };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

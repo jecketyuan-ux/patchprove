@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildEvidence } from "../src/evidence.js";
-import { attachReceiptRef, buildReceipt, hashCanonical, hashEvidence, hashReceiptPayload, publicKeyFingerprint, verifyReceipt } from "../src/receipt.js";
+import { attachReceiptRef, buildReceipt, hashCanonical, hashEvidence, hashReceiptPayload, parseSigningKey, publicKeyFingerprint, verifyReceipt } from "../src/receipt.js";
 import type { EffectivePolicy, Evidence, EvidenceReceipt, ExecutionRecord, RunOptions } from "../src/types.js";
 import { validateEvidence, validateReceipt } from "../src/validation.js";
 import { failOnOutcomeOf } from "../src/run.js";
@@ -172,6 +172,21 @@ describe("protocol 2 receipt authentication", () => {
     receipt.payloadHash = hashReceiptPayload(receipt);
     delete receipt.signature;
     expect(rejected(evidence, receipt)).toBe(true);
+  });
+
+  it("ties pins to the verified Ed25519 credential and distinguishes unsigned digest integrity", () => {
+    const evidence = modernEvidence();
+    const receipt = receiptFor(evidence);
+    const pair = generateKeyPairSync("ed25519");
+    const publicKey = pair.publicKey.export({ format: "der", type: "spki" }).toString("base64");
+    const policy = { trustedKeyFingerprints: [publicKeyFingerprint(publicKey)] };
+    expect(verifyReceipt(evidence, receipt, fixtureKey, policy)).toMatchObject({ ok: false, signature: "verified", trust: "untrusted" });
+    expect(() => validateReceipt({ ...receipt, signature: { ...receipt.signature, publicKey } })).toThrow(/publicKey/);
+    delete receipt.signature;
+    expect(verifyReceipt(evidence, receipt).message).toContain("payload digest matches");
+    expect(verifyReceipt(evidence, receipt).message).not.toContain("authenticated payload");
+    const wrongType = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    expect(() => parseSigningKey(wrongType)).toThrow(/Ed25519/);
   });
 
   it("separates mathematical Ed25519 verification from configured signer trust", () => {

@@ -1,3 +1,4 @@
+import { assertUniqueAcceptRuleIds } from "./accept.js";
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -132,8 +133,7 @@ export function parseAcceptGapRules(value: unknown, source: string, options: Con
       ...(typeof rec.ticket === "string" ? { ticket: rec.ticket.trim() } : {}),
     });
   }
-  const identities = rules.flatMap((rule) => rule.ruleId ? [rule.ruleId] : []);
-  if (new Set(identities).size !== identities.length) throw new Error(`${source}: duplicate ruleId`);
+  assertUniqueAcceptRuleIds(rules, source);
   return rules;
 }
 
@@ -295,6 +295,7 @@ export function mergeConfig(
     acceptGaps.push(acceptRuleFromToken(token, "accepted via CLI --accept"));
   }
 
+  assertUniqueAcceptRuleIds(acceptGaps, "acceptGaps");
   const ignorePaths = [...(file?.ignorePaths ?? []), ...(options.ignore ?? [])];
 
   return {

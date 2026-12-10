@@ -1,6 +1,6 @@
 import path from "node:path";
 import { isBuiltin } from "node:module";
-import { InputBudgetError, parseBoundedJson } from "../input-budget.js";
+import { InputBudgetError, parseBoundedJsonc } from "../input-budget.js";
 import { readProjectFile } from "./context.js";
 import { basenameNoExt, extname, normalizeRel, parentDir } from "../paths.js";
 import type { DetectedTools } from "../types.js";
@@ -80,9 +80,7 @@ function readJson(ctx: PluginContext | undefined, rel: string): Record<string, u
   const text = readProjectFile(ctx, rel);
   if (text == null) return null;
   try {
-    const cleaned = text.replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g,
-      (token) => token.startsWith("/") ? " " : token);
-    const value: unknown = parseBoundedJson(cleaned.replace(/"(?:\\.|[^"\\])*"|,\s*(?=[}\]])/g, (token) => token.startsWith('"') ? token : ""), rel);
+    const value = parseBoundedJsonc(text, rel);
     return value !== null && typeof value === "object" && !Array.isArray(value)
       ? value as Record<string, unknown> : null;
   } catch (error) {

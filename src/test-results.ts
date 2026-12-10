@@ -167,6 +167,15 @@ function parseJunit(format: "pytest-junit" | "java-junit", raw: Buffer, cwd: str
     if (!/^\d+$/.test(declared ?? "") || !Number.isSafeInteger(Number(declared)) || Number(declared) !== cases.length) {
       throw new Error("JUnit suite counts do not match its test cases");
     }
+    if (format === "java-junit") {
+      for (const [counter, outcome] of [["failures", "failure"], ["errors", "error"], ["skipped", "skipped"]] as const) {
+        const value = suite.attributes[counter];
+        const observed = cases.filter(entry => entry.children.some(child => child.name === outcome)).length;
+        if (value !== undefined && (!/^\d+$/.test(value) || Number(value) !== observed)) {
+          throw new Error(`JUnit ${counter} count disagrees with its test cases`);
+        }
+      }
+    }
     const suiteScope = new Set<string>(suiteFiles?.filter(file => requested.includes(file)));
     for (const entry of cases) {
       assertInputActive();

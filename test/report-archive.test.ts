@@ -1,10 +1,11 @@
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readdirSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { verifyArtifactSet, writeArtifactSet } from "../src/artifacts.js";
 import { readTestReport } from "../src/test-results.js";
-import { relativizeReportArtifacts, reportArtifactEntries, verifyReportArchive, withReportArchive } from "../src/report-archive.js";
+import { withInputBudget } from "../src/input-budget.js";
+import { prepareReportPublication, relativizeReportArtifacts, reportArtifactEntries, verifyReportArchive, withReportArchive } from "../src/report-archive.js";
 import { validateEvidence } from "../src/validation.js";
 import type { Evidence, ExecutionRecord } from "../src/types.js";
 
@@ -239,4 +240,22 @@ describe("machine report archives", () => {
     expect(() => validateEvidence(evidence)).not.toThrow();
   });
 
+});
+
+it("cancels a partially copied report publication without exposing its manifest or removing sibling output", async () => {
+  const root = realpathSync.native(temporary());
+  const destination = path.join(root, "published");
+  mkdirSync(destination);
+  writeFileSync(path.join(destination, "other-request"), "keep");
+  const evidence = await archived(root);
+  const publish = prepareReportPublication(evidence, path.join(root, "reports"), destination);
+  const controller = new AbortController();
+  const pending = withInputBudget({ signal: controller.signal }, publish);
+  // Opening the first stage member yields before any directory can be committed.
+  expect(readdirSync(destination).some(name => name.startsWith(".patchprove-pending-"))).toBe(true);
+  expect(existsSync(evidence.reportArchive!.manifestPath)).toBe(false);
+  controller.abort();
+  await expect(pending).rejects.toThrow(/cancelled/);
+  expect(readdirSync(destination)).toEqual(["other-request"]);
+  expect(readFileSync(path.join(destination, "other-request"), "utf8")).toBe("keep");
 });

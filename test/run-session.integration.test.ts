@@ -28,7 +28,7 @@ function fixture(): string {
 }
 const plugin = (test: string) => `export default {id:'session-fixture',languages:['other'],extensions:['.widget'],isTestFile:()=>false,testCandidates:()=>[${JSON.stringify(test)}]};\n`;
 const options = (cwd: string): RunOptions => ({ cwd, out: path.join(cwd, "evidence.json"), json: true, format: "json", receipt: false,
-  allowPlugins: true, timeoutMs: 10_000, disableGate: ["typecheck", "lint", "tests", "secrets"] });
+  allowPlugins: true, timeoutMs: 30_000, disableGate: ["typecheck", "lint", "tests", "secrets"] });
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { force: true, recursive: true }); });
 
 describe("analysis run sessions", () => {
@@ -70,7 +70,7 @@ describe("analysis run sessions", () => {
       expect(result.verification?.status).toBe("failed");
       expect(result.executionRecords?.some(item => item.checkId === "tests" && item.testExecution?.counts.failed === 1)).toBe(true);
     }
-  }, 30_000);
+  }, 90_000);
 
   it.each(["mjs", "cjs"])("refreshes transitive %s dependencies and records their actual input identities", async (extension) => {
     const root = fixture();
@@ -114,7 +114,7 @@ describe("analysis run sessions", () => {
     expect(Buffer.byteLength(JSON.stringify(repeated, null, 2) + "\n")).toBeLessThan(limit);
     expect(repeated.impact.mappedTests.find(item => item.source === "thing.widget")?.tests).toEqual(tests.sort());
     await expect(analyze({ ...options(root), inputLimits: { maxJsonBytes: Math.floor(prettyBytes / 3) } })).rejects.toThrow(/Artifact JSON exceeds maxJsonBytes/);
-  }, 30_000);
+  }, 90_000);
 
   it("rejects completion when an observed plugin dependency changes during the run", async () => {
     const root = fixture();

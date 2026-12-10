@@ -254,6 +254,11 @@ export function collectGaps(
     if (check.records?.length && check.records.every((record) => record.required === false || record.status === "not-applicable" || record.reason?.startsWith("Disabled by config"))) continue;
     if (!check.records?.length && check.reason?.startsWith("Disabled by config")) continue;
     if (check.id === "tests" && impact.mappedTests.length === 0 && !check.records?.some((record) => record.required)) continue;
+    // A runner can execute successfully while some selected files have no proof.
+    // The verification plan accounts for those files independently of tool availability.
+    const unstarted = check.records?.filter(record => record.status === "skipped" && record.required !== false &&
+      !record.command && !record.id.endsWith(":unverified") && !record.reason?.startsWith("Disabled by config"));
+    if (check.records?.length && !unstarted?.length) continue;
     const missing =
       (check.id === "typecheck" && (tools.typescript || tools.pyright || tools.mypy)) ||
       (check.id === "lint" && (tools.eslint || tools.ruff)) ||
@@ -263,7 +268,7 @@ export function collectGaps(
       gaps.push({
         id: `gap-tool-${check.id}`,
         kind: "tool-missing",
-        message: check.reason ?? `${check.name} skipped`,
+        message: unstarted?.map(record => record.reason).filter(Boolean).join("; ") || check.reason || `${check.name} skipped`,
         risk: "low",
       });
     }
